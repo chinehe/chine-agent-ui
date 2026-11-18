@@ -16,7 +16,7 @@ export default defineConfig({
     proxy: {
       // 前端 /api/* 转发到本地后端；后端默认跑在 8000
       '/api': {
-        target: 'http://127.0.0.1:8000',
+        target: 'http://127.0.0.1:8888',
         changeOrigin: true,
       },
     },
