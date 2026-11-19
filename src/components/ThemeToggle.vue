@@ -63,10 +63,6 @@ const label = computed(() =>
 
 <style scoped>
 .theme-toggle {
-  position: fixed;
-  top: 1.1rem;
-  right: 1.1rem;
-  z-index: 50;
   display: inline-flex;
   align-items: center;
   justify-content: center;

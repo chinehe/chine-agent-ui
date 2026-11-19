@@ -205,6 +205,19 @@ body::after {
   background: var(--hover);
 }
 
+.btn--sm {
+  padding: 0.45rem 0.95rem;
+  font-size: 0.88rem;
+  border-radius: 10px;
+}
+
+/* 内容区铺满屏幕宽度，仅保留两侧留白 */
+.container {
+  width: 100%;
+  margin: 0 auto;
+  padding: 0 clamp(1.5rem, 3.5vw, 3.5rem);
+}
+
 @media (prefers-reduced-motion: reduce) {
   body::before,
   body::after {

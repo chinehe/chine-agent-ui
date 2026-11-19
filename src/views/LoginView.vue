@@ -4,6 +4,7 @@ import { RouterLink, useRouter } from 'vue-router'
 import axios from 'axios'
 
 import BrandLogo from '@/components/BrandLogo.vue'
+import ThemeToggle from '@/components/ThemeToggle.vue'
 import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/api/types'
 
@@ -41,6 +42,7 @@ function extractMessage(e: unknown): string {
 
 <template>
   <div class="login-page">
+    <div class="login-theme"><ThemeToggle /></div>
     <div class="login-inner">
       <!-- 品牌文案：平铺在整页背景上 -->
       <div class="brand">
@@ -131,6 +133,13 @@ function extractMessage(e: unknown): string {
   -webkit-mask-image: radial-gradient(115% 115% at 0% 38%, #000 0%, transparent 52%);
   mask-image: radial-gradient(115% 115% at 0% 38%, #000 0%, transparent 52%);
   pointer-events: none;
+}
+
+.login-theme {
+  position: fixed;
+  top: 1.1rem;
+  right: 1.1rem;
+  z-index: 50;
 }
 
 /* 居中的内容带，避免卡片贴到屏幕最右 */
