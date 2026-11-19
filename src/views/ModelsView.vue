@@ -1,30 +1,51 @@
 <script setup lang="ts">
-// 占位：模型广场，汇聚可用的大模型（待接入）
-const models = [
-  { name: 'GPT-4o', vendor: 'OpenAI', tag: '通用' },
-  { name: 'Claude 4.5', vendor: 'Anthropic', tag: '长文本' },
-  { name: 'Gemini 2.5', vendor: 'Google', tag: '多模态' },
-  { name: 'DeepSeek V3', vendor: 'DeepSeek', tag: '推理' },
-  { name: 'Qwen 3', vendor: '阿里云', tag: '中文' },
-  { name: 'Llama 4', vendor: 'Meta', tag: '开源' },
-]
+import { onMounted, ref } from 'vue'
+
+import { listModels } from '@/api/models'
+import type { LLMModel } from '@/api/types'
+
+const models = ref<LLMModel[]>([])
+const loading = ref(true)
+const error = ref('')
+
+async function load() {
+  loading.value = true
+  error.value = ''
+  try {
+    models.value = await listModels()
+  } catch {
+    error.value = '加载模型列表失败，请稍后重试'
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(load)
 </script>
 
 <template>
   <div class="models container">
     <header class="page-head">
       <h1 class="gradient-text">模型广场</h1>
-      <p class="subtitle">汇聚主流大模型，按需切换（功能开发中）</p>
+      <p class="subtitle">汇聚可用的大模型，对话时按需切换</p>
     </header>
 
-    <div class="grid">
-      <article v-for="m in models" :key="m.name" class="surface model-card">
+    <p v-if="loading" class="state">正在加载…</p>
+
+    <div v-else-if="error" class="state">
+      <p>{{ error }}</p>
+      <button type="button" class="btn btn--ghost btn--sm" @click="load">重试</button>
+    </div>
+
+    <p v-else-if="models.length === 0" class="state">暂无可用模型</p>
+
+    <div v-else class="grid">
+      <article v-for="m in models" :key="m.id" class="surface model-card">
         <div class="model-top">
-          <span class="model-name">{{ m.name }}</span>
-          <span class="model-tag">{{ m.tag }}</span>
+          <span class="model-name">{{ m.display_name }}</span>
+          <span class="model-id">{{ m.model_name }}</span>
         </div>
-        <span class="model-vendor">{{ m.vendor }}</span>
-        <span class="badge">即将上线</span>
+        <p v-if="m.description" class="model-desc">{{ m.description }}</p>
       </article>
     </div>
   </div>
@@ -51,6 +72,15 @@ const models = [
 .subtitle {
   margin: 0.5rem 0 0;
   color: var(--text-dim);
+}
+
+.state {
+  text-align: center;
+  color: var(--text-dim);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.9rem;
 }
 
 .grid {
@@ -81,8 +111,8 @@ const models = [
 
 .model-top {
   display: flex;
-  align-items: center;
-  gap: 0.6rem;
+  flex-direction: column;
+  gap: 0.25rem;
 }
 
 .model-name {
@@ -90,16 +120,16 @@ const models = [
   font-weight: 700;
 }
 
-.model-tag {
-  font-size: 0.72rem;
-  padding: 0.12rem 0.5rem;
-  border-radius: 999px;
+.model-id {
+  font-size: 0.78rem;
   color: var(--accent);
-  background: rgba(109, 94, 252, 0.12);
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
 }
 
-.model-vendor {
+.model-desc {
+  margin: 0;
   font-size: 0.88rem;
+  line-height: 1.5;
   color: var(--text-dim);
 }
 </style>

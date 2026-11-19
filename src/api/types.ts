@@ -20,3 +20,38 @@ export interface ApiError {
   request_id: string | null
   details: unknown
 }
+
+// 模型广场的单个模型
+export interface LLMModel {
+  id: string
+  model_name: string
+  display_name: string
+  description: string | null
+  sort_order: number
+}
+
+// 会话
+export interface Conversation {
+  id: string
+  title: string
+  last_model_id: string | null
+  created_at: string
+  updated_at: string
+}
+
+// 会话分页列表
+export interface ConversationPage {
+  items: Conversation[]
+  total: number
+  page: number
+  page_size: number
+}
+
+// 消息
+export interface Message {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  model_id: string | null
+  created_at: string
+}

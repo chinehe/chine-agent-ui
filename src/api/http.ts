@@ -41,7 +41,8 @@ async function refreshAccessToken(): Promise<string> {
   setToken(resp.data.access_token, resp.data.refresh_token)
   return resp.data.access_token
 }
-function runSingleFlightRefresh(): Promise<string> {
+
+export function runSingleFlightRefresh(): Promise<string> {
   if (!refreshing) {
     refreshing = refreshAccessToken().finally(() => {
       refreshing = null

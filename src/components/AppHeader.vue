@@ -108,7 +108,7 @@ async function onLogout() {
 }
 
 .actions {
-  flex:1;
+  flex: 1;
   display: flex;
   align-items: center;
   justify-content: flex-end;

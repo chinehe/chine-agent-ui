@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { RouterLink, useRoute,useRouter } from 'vue-router'
 import axios from 'axios'
 
 import BrandLogo from '@/components/BrandLogo.vue'
@@ -9,6 +9,7 @@ import { useAuthStore } from '@/stores/auth'
 import type { ApiError } from '@/api/types'
 
 const router = useRouter()
+const route = useRoute()
 const auth = useAuthStore()
 
 const username = ref('')
@@ -23,7 +24,8 @@ async function onSubmit() {
     await auth.login(username.value, password.value)
     // 跳转前让密码框失焦，释放 macOS 的「安全输入模式」，否则 SPA 卸载聚焦中的密码框会把输入法卡在英文
     ;(document.activeElement as HTMLElement | null)?.blur()
-    router.push('/')
+    const redirect = (route.query.redirect as string) || '/'
+    router.push(redirect)
   } catch (e) {
     error.value = extractMessage(e)
   } finally {

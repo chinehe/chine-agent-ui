@@ -1,0 +1,127 @@
+import { http, runSingleFlightRefresh } from './http'
+import type { Message } from './types'
+
+// 拉某会话的全部历史消息（后端按 created_at, id 升序）
+export async function listMessages(conversationId: string): Promise<Message[]> {
+  const resp = await http.get<Message[]>(`/conversations/${conversationId}/messages`)
+  return resp.data
+}
+
+
+import { getAccessToken } from './token'
+
+const SEND_URL = '/api/v1/conversations/messages'
+
+// 发消息请求体
+export interface ChatSendPayload {
+    conversation_id?: string
+    model_id: string
+    content: string
+}
+
+// 流式事件回调
+export interface ChatStreamHandlers {
+    onMeta?: (conversationId: string) => void
+    onDelta?: (content: string) => void
+    onTitle?: (content: string) => void
+    onError?: (message: string) => void
+}
+
+// 解析单个SSE帧
+function handleSSEFrame(frame: string, handlers: ChatStreamHandlers): void{
+    let event = 'message'
+    const dataLines: string[] = []
+
+    for(const line of frame.split('\n')){
+        if (line.startsWith('event: ')){
+            event = line.slice(6).trim()
+        }else if(line.startsWith('data:')){
+            dataLines.push(line.slice(5).trim())
+        }
+    }
+
+    if (dataLines.length === 0){
+        return
+    } 
+
+    const data = JSON.parse(dataLines.join('\n'))
+    switch (event){
+        case 'meta':
+            handlers.onMeta?.(data.conversation_id)
+            break
+        case 'delta':
+            handlers.onDelta?.(data.content)
+            break
+        case 'title':
+            handlers.onTitle?.(data.title)
+            break
+        case 'error':
+            handlers.onError?.(data.message)
+            break
+        // done 无需处理，流结束即完成
+    }
+}
+
+// 以fetch方式打开SSE流
+function openSSEStream(payload: ChatSendPayload, token: string|null,signal?: AbortSignal){
+    return fetch(SEND_URL, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            ...(token? {Authorization: `Bearer ${token}`} : {})
+        },
+        body: JSON.stringify(payload),
+        signal
+    })
+}
+
+// 发送并流式消费
+export async function sendMessageStream(
+    payload: ChatSendPayload,
+    handlers: ChatStreamHandlers,
+    signal?: AbortSignal,
+): Promise<void> {
+    let resp = await openSSEStream(payload,getAccessToken(),signal)
+
+    // 401：刷新一次令牌再重发
+    if (resp.status === 401){
+        const newToken = await runSingleFlightRefresh()
+        resp = await openSSEStream(payload,newToken,signal)
+    }
+
+    // 错误处理
+    if (!resp.ok){
+        let message = '发送失败，请稍后重试'
+        try{
+            const err = await resp.json()
+            if (err?.message){
+                message = err.message
+            }
+        }catch{
+            // 响应体不是JSON，用默认文案
+        }
+        throw new Error(message)
+    }
+    if (!resp.body){
+        throw new Error('无响应流')
+    }
+
+    // 逐块读取
+    const reader  =resp.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    while(true){
+        const {done , value} = await reader.read()
+        if (done){
+            break
+        }
+        buffer += decoder.decode(value,{stream: true})
+        let sep = buffer.indexOf('\n\n')
+        while(sep !== -1){
+            const frame = buffer.slice(0,sep)
+            buffer = buffer.slice(sep +2)
+            handleSSEFrame(frame,handlers)
+            sep = buffer.indexOf('\n\n')
+        }
+    }
+}
