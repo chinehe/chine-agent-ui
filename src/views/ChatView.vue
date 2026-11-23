@@ -5,6 +5,7 @@ import { storeToRefs } from 'pinia'
 import { useChatStore } from '@/stores/chat'
 import { formatRelativeTime,formatAbsoluteTime } from '@/utils/time'
 import ModelSelect from '@/components/ModelSelect.vue'
+import { renderMarkdown } from '@/utils/markdown'
 
 // 模型名称
 function modelName(id: string | null): string {
@@ -184,6 +185,41 @@ async function onDelete(id: string) {
     await chat.remove(id)
   }
 }
+
+// 复制代码：事件委托到消息区，命中 .code-copy 时复制同块代码
+async function onBodyClick(e: MouseEvent) {
+  const btn = (e.target as HTMLElement).closest<HTMLElement>('.code-copy')
+  if (!btn) return
+  const code = btn.closest('.code-block')?.querySelector('code')
+  if (!code) return
+  try {
+    await navigator.clipboard.writeText(code.textContent ?? '')
+    const prev = btn.textContent
+    btn.textContent = '已复制'
+    setTimeout(() => {
+      btn.textContent = prev
+    }, 1500)
+  } catch {
+    btn.textContent = '复制失败'
+    setTimeout(() => {
+      btn.textContent = '复制'
+    }, 1500)
+  }
+}
+
+const textareaRef = ref<HTMLTextAreaElement | null>(null)
+
+function resizeTextarea() {
+  const el = textareaRef.value
+  if (!el) return
+  el.style.height = 'auto' // 先塌缩，让 scrollHeight 反映真实内容高度
+  el.style.height = `${el.scrollHeight}px`
+}
+
+// 输入变化和发送清空都会触发，统一重算高度
+watch(draft, () => {
+  nextTick(resizeTextarea)
+})
 </script>
 
 <template>
@@ -271,11 +307,20 @@ async function onDelete(id: string) {
 
     <!-- 右：消息区 -->
     <section class="main surface">
-      <div ref="bodyRef" class="chat-body" @scroll="onBodyScroll">
+      <div ref="bodyRef" class="chat-body" @scroll="onBodyScroll" @click="onBodyClick">
         <p v-if="loadingMessage" class="hint">加载中…</p>
         <p v-else-if="messages.length === 0" class="hint">开始一段新对话吧 ✨</p>
         <div v-for="m in messages" :key="m.id" :data-mid="m.id" class="msg" :class="m.role">
-          <div class="bubble">{{ m.content }}<span v-if="streaming && m.role === 'assistant' && m.content === ''" class="typing">…</span></div>
+          <!-- <div class="bubble">{{ m.content }}<span v-if="streaming && m.role === 'assistant' && m.content === ''" class="typing">…</span></div> -->
+          <div
+            v-if="m.role === 'assistant' && m.content"
+            class="bubble markdown-body"
+            v-html="renderMarkdown(m.content)"
+          ></div>
+          <div v-else-if="m.role ==='assistant'" class="bubble">
+            <span class="typing">...</span>
+          </div>
+          <div v-else class="bubble">{{  m.content  }}</div>
           <div class="msg-meta">
             {{ formatAbsoluteTime(m.created_at) }}
             <template v-if="m.role === 'assistant' && modelName(m.model_id)">
@@ -323,6 +368,7 @@ async function onDelete(id: string) {
           </div>
 
           <textarea
+            ref="textareaRef"
             v-model="draft"
             class="chat-textarea"
             rows="1"
@@ -733,7 +779,8 @@ async function onDelete(id: string) {
   width: 100%;
   resize: none;
   min-height: 40px;
-  max-height: 200px;
+  max-height: calc(1.5em * 5 + 0.5rem); /* 五行（line-height 1.5）+ 上下 padding */
+  overflow-y: auto;
   padding: 0.25rem 0.5rem;
   font-size: 1rem;
   line-height: 1.5;
@@ -839,5 +886,160 @@ async function onDelete(id: string) {
 .batch-del:hover:not(:disabled) {
   filter: brightness(1.05);
 }
+
+/* ---- Markdown 渲染 ---- */
+.markdown-body {
+  white-space: normal; /* 覆盖 .bubble 的 pre-wrap，交给 HTML 自己排版 */
+  line-height: 1.7;
+}
+
+.markdown-body :deep(> :first-child) {
+  margin-top: 0;
+}
+.markdown-body :deep(> :last-child) {
+  margin-bottom: 0;
+}
+
+.markdown-body :deep(h1),
+.markdown-body :deep(h2),
+.markdown-body :deep(h3),
+.markdown-body :deep(h4) {
+  margin: 1.2em 0 0.6em;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.markdown-body :deep(h1) {
+  font-size: 1.5em;
+}
+.markdown-body :deep(h2) {
+  font-size: 1.3em;
+}
+.markdown-body :deep(h3) {
+  font-size: 1.12em;
+}
+.markdown-body :deep(h4) {
+  font-size: 1em;
+}
+
+.markdown-body :deep(p) {
+  margin: 0.6em 0;
+}
+
+.markdown-body :deep(ul),
+.markdown-body :deep(ol) {
+  margin: 0.6em 0;
+  padding-left: 1.4em;
+}
+.markdown-body :deep(li) {
+  margin: 0.25em 0;
+}
+
+.markdown-body :deep(a) {
+  color: var(--accent);
+  text-decoration: none;
+}
+.markdown-body :deep(a:hover) {
+  text-decoration: underline;
+}
+
+.markdown-body :deep(blockquote) {
+  margin: 0.6em 0;
+  padding: 0.2em 0.9em;
+  border-left: 3px solid var(--accent);
+  color: var(--text-dim);
+}
+
+.markdown-body :deep(hr) {
+  margin: 1em 0;
+  border: none;
+  border-top: 1px solid var(--card-border);
+}
+
+/* 行内代码（排除代码块里的 code） */
+.markdown-body :deep(:not(pre) > code) {
+  padding: 0.12em 0.4em;
+  font-size: 0.88em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: var(--hover);
+  border: 1px solid var(--card-border);
+  border-radius: 6px;
+}
+
+/* 表格 */
+.markdown-body :deep(table) {
+  margin: 0.8em 0;
+  border-collapse: collapse;
+  font-size: 0.9em;
+}
+.markdown-body :deep(th),
+.markdown-body :deep(td) {
+  padding: 0.4em 0.7em;
+  border: 1px solid var(--card-border);
+}
+.markdown-body :deep(th) {
+  background: var(--hover);
+}
+
+.markdown-body :deep(img) {
+  max-width: 100%;
+}
+
+/* ---- 代码块：自定义容器 + highlight.js ---- */
+.markdown-body :deep(.code-block) {
+  margin: 0.8em 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #0d1117; /* 与 github-dark 底色一致，固定深色 */
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.markdown-body :deep(.code-head) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.35rem 0.75rem;
+  background: rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.markdown-body :deep(.code-lang) {
+  font-size: 0.72rem;
+  letter-spacing: 0.03em;
+  color: #9aa0b4;
+  text-transform: uppercase;
+}
+
+.markdown-body :deep(.code-copy) {
+  border: none;
+  background: transparent;
+  color: #9aa0b4;
+  font-size: 0.75rem;
+  cursor: pointer;
+  padding: 0.15rem 0.45rem;
+  border-radius: 6px;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+.markdown-body :deep(.code-copy:hover) {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.markdown-body :deep(.code-block pre) {
+  margin: 0;
+  padding: 0.85rem 1rem;
+  overflow-x: auto;
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+
+.markdown-body :deep(.code-block code) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
 
 </style>
