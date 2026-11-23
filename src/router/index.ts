@@ -10,6 +10,7 @@ import HomeView from '@/views/HomeView.vue'
 declare module 'vue-router' {
   interface RouteMeta {
     requiresAuth?: boolean
+    appShell?: boolean
   }
 }
 
@@ -29,7 +30,7 @@ const router = createRouter({
           path: 'chat',
           name: 'chat',
           component: () => import('@/views/ChatView.vue'),
-          meta: { requiresAuth: true },
+          meta: { requiresAuth: true ,appShell: true},
         },
         {
           path: 'agents',

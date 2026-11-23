@@ -1,8 +1,16 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from 'vue'
+import { computed,nextTick, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 
 import { useChatStore } from '@/stores/chat'
+import { formatRelativeTime,formatAbsoluteTime } from '@/utils/time'
+import ModelSelect from '@/components/ModelSelect.vue'
+
+// 模型名称
+function modelName(id: string | null): string {
+  if (!id) return ''
+  return models.value.find((m) => m.id === id)?.display_name ?? ''
+}
 
 const chat = useChatStore()
 // state 用 storeToRefs 保持响应式；action 可直接从 chat 上调
@@ -11,6 +19,50 @@ const { models, selectedModelId, conversations, currentId, messages, streaming, 
 
 const draft = ref('')
 const bodyRef = ref<HTMLElement | null>(null)
+
+// 批量管理
+const selectionMode = ref(false)
+const selectedIds = ref<Set<string>>(new Set())
+// 计算是否所有都选择
+const allSelected = computed(
+  () =>
+  conversations.value.length > 0 && 
+  conversations.value.every((c) => selectedIds.value.has(c.id))
+)
+// 切换选择模式
+function toggleSelectionMode(){
+  selectionMode.value = !selectionMode.value
+  selectedIds.value = new Set() // 进出管理模式都清空选择
+}
+// 选择会话
+function toggleSelect(id: string){
+  // 整体换新Set复制，稳稳触发响应式
+  const next = new Set(selectedIds.value)
+  if (next.has(id))
+    next.delete(id)
+  else 
+    next.add(id)
+
+    selectedIds.value = next
+}
+// 选择所有会话
+function toggleSelectAll(){
+  selectedIds.value = allSelected.value
+    ? new Set()
+    : new Set(conversations.value.map((c) => c.id))
+}
+// 批量删除
+async function onBatchDelete(){
+  const ids = [...selectedIds.value]
+  if (ids.length === 0)
+    return
+
+  if(window.confirm(`确定删除选中的 ${ids.length} 个会话吗？此操作不可撤销。`)){
+    await chat.removeMany(ids)
+    selectionMode.value = false
+    selectedIds.value = new Set()
+  }
+}
 
 onMounted(() => {
   chat.loadModels()
@@ -25,7 +77,68 @@ async function scrollToBottom() {
 }
 
 // 消息内容变化（含流式逐字拼接）时滚到底部
-watch(messages, scrollToBottom, { deep: true })
+watch(
+  messages,
+  async () => {
+    await scrollToBottom()
+    updateActiveMessage()
+  },
+  { deep: true },
+)
+
+
+// 右侧用户消息导航：收集所有用户消息作锚点
+const userMessages = computed(() => messages.value.filter((m) => m.role === 'user'))
+
+// 当前视口对应的用户消息ID
+const activeId = ref<string | null >(null)
+
+// 点击锚点，平滑滚动到对应消息并居中
+function scrollToMessage(id: string) {
+  const el = bodyRef.value?.querySelector<HTMLElement>(`[data-mid="${id}"]`)
+  el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
+
+// 锚点悬停预览：合并空白并截断
+function previewText(text: string): string {
+  const t = text.replace(/\s+/g, ' ').trim()
+  return t.length > 40 ? `${t.slice(0, 40)}…` : t
+}
+
+// 滚动计算
+// 用rAF 给滚动事件节流，避免高频计算
+let rafId = 0
+function onBodyScroll(){
+  if (rafId) 
+    return
+  rafId = requestAnimationFrame(() =>{
+    rafId = 0
+    updateActiveMessage()
+  })
+}
+
+// 找出当前视口对应的用户消息
+function updateActiveMessage(){
+  const body = bodyRef.value
+  if (!body) 
+    return
+  const list = userMessages.value
+  if (list.length === 0){
+    activeId.value = null
+    return
+  }
+
+  // 判定线：消息区顶部往下30%
+  const line = body.getBoundingClientRect().top + body.clientHeight * 0.3
+  let current = list[0]!.id
+  for (const um of list){
+    const el = body.querySelector<HTMLElement>(`[data-mid="${um.id}"]`)
+    if (el && el.getBoundingClientRect().top <= line){
+      current = um.id
+    }
+  }
+  activeId.value = current
+}
 
 async function onSend() {
   if (!draft.value.trim() || streaming.value) {
@@ -77,61 +190,161 @@ async function onDelete(id: string) {
   <div class="chat-layout container">
     <!-- 左：会话列表 -->
     <aside class="sidebar surface">
-      <button type="button" class="btn btn--primary btn--sm new-btn" :disabled="streaming" @click="onNew">
+      <button 
+        type="button" 
+        class="btn btn--primary btn--sm new-btn" 
+        :disabled="streaming || selectionMode" 
+        @click="onNew">
         ＋ 新对话
       </button>
+      <div class="list-head">
+        <span class="list-title">最近会话</span>
+        <button
+          v-if = "conversations.length > 0"
+          type="button"
+          class="link-btn"
+          @click="toggleSelectionMode"
+        >
+          {{ selectionMode ? '完成' : '管理' }}
+        </button>
+      </div>
       <ul class="conv-list">
         <li
           v-for="c in conversations"
           :key="c.id"
           class="conv-item"
-          :class="{ active: c.id === currentId }"
-          @click="onSelect(c.id)"
+          :class="{ 
+            active: !selectionMode && c.id === currentId ,
+            selected: selectionMode && selectedIds.has(c.id)
+            }"
+          @click="selectionMode ? toggleSelect(c.id) : onSelect(c.id)"
         >
-          <span class="conv-title">{{ c.title }}</span>
-          <span class="conv-actions">
-            <button type="button" title="重命名" @click.stop="onRename(c.id, c.title)">✎</button>
-            <button type="button" title="删除" @click.stop="onDelete(c.id)">🗑</button>
+          <input
+            v-if="selectionMode"
+            type="checkbox"
+            class="conv-check"
+            :checked="selectedIds.has(c.id)"
+            @click.stop.prevent="toggleSelect(c.id)"
+          />
+          <span class="conv-main">
+            <span class="conv-title">{{ c.title }}</span>
+            <span class="conv-time" :title="formatAbsoluteTime(c.updated_at)">
+              {{ formatRelativeTime(c.updated_at) }}
+            </span>
+          </span>
+          <span v-if="!selectionMode" class="conv-actions">
+            <button type="button" class="icon-btn" title="重命名" @click.stop="onRename(c.id, c.title)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 20h9" />
+                <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z" />
+              </svg>
+            </button>
+            <button type="button" class="icon-btn icon-btn--danger" title="删除" @click.stop="onDelete(c.id)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 6h18" />
+                <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                <path d="M10 11v6M14 11v6" />
+              </svg>
+            </button>
           </span>
         </li>
         <li v-if="conversations.length === 0" class="conv-empty">还没有对话</li>
       </ul>
+      <div v-if="selectionMode" class="batch-bar">
+        <label class="select-all">
+          <input type="checkbox" :checked="allSelected" @change="toggleSelectAll" />
+          全选
+        </label>
+        <button
+          type="button"
+          class="btn btn--sm batch-del"
+          :disabled="selectedIds.size === 0"
+          @click="onBatchDelete"
+        >
+          删除选中 ({{ selectedIds.size }})
+        </button>
+      </div>
     </aside>
 
     <!-- 右：消息区 -->
     <section class="main surface">
-      <div ref="bodyRef" class="chat-body">
+      <div ref="bodyRef" class="chat-body" @scroll="onBodyScroll">
         <p v-if="loadingMessage" class="hint">加载中…</p>
         <p v-else-if="messages.length === 0" class="hint">开始一段新对话吧 ✨</p>
-        <div v-for="m in messages" :key="m.id" class="msg" :class="m.role">
+        <div v-for="m in messages" :key="m.id" :data-mid="m.id" class="msg" :class="m.role">
           <div class="bubble">{{ m.content }}<span v-if="streaming && m.role === 'assistant' && m.content === ''" class="typing">…</span></div>
+          <div class="msg-meta">
+            {{ formatAbsoluteTime(m.created_at) }}
+            <template v-if="m.role === 'assistant' && modelName(m.model_id)">
+              · {{ modelName(m.model_id) }}
+            </template>
+          </div>
         </div>
       </div>
 
-      <div class="composer">
-        <!-- 输入框上方的控制条：模型选择器（后续可加别的控件） -->
-        <div class="toolbar">
-          <select
-            v-model="selectedModelId"
-            class="model-select"
-            :disabled="streaming || models.length === 0"
-          >
-            <option v-for="m in models" :key="m.id" :value="m.id">{{ m.display_name }}</option>
-          </select>
-        </div>
+      <!-- 右侧用户消息导航锚点 -->
+      <nav v-if="userMessages.length > 0" class="msg-nav" aria-label="用户消息导航">
+        <!-- 折叠态 -->
+        <ul class="nav-dashes">
+          <li
+            v-for="um in userMessages"
+            :key="um.id"
+            class="nav-dash"
+            :class="{ active: um.id === activeId }"
+          />
+        </ul>
 
-        <div class="input-row">
+        <!-- 展开态 -->
+         <ul class="nav-panel surface">
+          <li
+            v-for="um in userMessages"
+            :key="um.id"
+            class="nav-panel-item"
+            :class="{ active: um.id  === activeId }"
+            :title="previewText(um.content)"
+            @click="scrollToMessage(um.id)"
+          >
+            {{  previewText(um.content) }}
+          </li>
+         </ul>
+      </nav>
+
+      <div class="composer">
+        <div class="composer-card">
+          <div class="composer-top">
+            <ModelSelect
+              v-model="selectedModelId"
+              :options="models"
+              :disabled="streaming || models.length === 0"
+            />
+          </div>
+
           <textarea
             v-model="draft"
             class="chat-textarea"
             rows="1"
-            placeholder="输入消息，Enter 发送，Shift+Enter 换行"
+            placeholder="输入消息…"
             @keydown="onKeydown"
           />
-          <button v-if="!streaming" type="button" class="btn btn--primary" :disabled="!draft.trim() || !selectedModelId" @click="onSend">
-            发送
-          </button>
-          <button v-else type="button" class="btn btn--ghost" @click="chat.stop()">停止</button>
+
+          <div class="composer-bottom">
+            <span class="composer-hint">Enter 发送 · Shift+Enter 换行</span>
+            <button
+              v-if="!streaming"
+              type="button"
+              class="btn btn--primary btn--sm"
+              :disabled="!draft.trim() || !selectedModelId"
+              @click="onSend"
+            >
+              发送
+            </button>
+            <button v-else type="button" class="btn btn--ghost btn--sm" @click="chat.stop()">
+              停止
+            </button>
+          </div>
         </div>
       </div>
     </section>
@@ -140,20 +353,21 @@ async function onDelete(id: string) {
 
 <style scoped>
 .chat-layout {
+  flex: 1;
+  min-height: 0;
   display: flex;
-  gap: 1.2rem;
-  padding-top: clamp(1.5rem, 3vh, 2.5rem);
-  padding-bottom: clamp(1.5rem, 3vh, 2.5rem);
-  height: calc(100vh - 150px);
-  min-height: 480px;
+  gap: 0.8rem;
+  /** 左右留白，比全局 .container 更紧凑 */
+  padding: clamp(0.6rem,1.2vh,0.9rem) clamp(0.6rem,1.2vw,1rem);
 }
 
 /* ---- 左栏 ---- */
 .sidebar {
   flex: 0 0 260px;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 1rem;
+  padding: 0.75rem;
   overflow: hidden;
 }
 
@@ -178,6 +392,7 @@ async function onDelete(id: string) {
   align-items: center;
   gap: 0.5rem;
   padding: 0.6rem 0.7rem;
+  border: 1px solid transparent;
   border-radius: 10px;
   cursor: pointer;
   transition: background 0.15s ease;
@@ -189,11 +404,18 @@ async function onDelete(id: string) {
 
 .conv-item.active {
   background: var(--hover);
-  border: 1px solid var(--accent);
+  border-color: var(--accent)
+}
+
+.conv-main {
+  flex:1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
 }
 
 .conv-title {
-  flex: 1;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
@@ -201,25 +423,48 @@ async function onDelete(id: string) {
   font-size: 0.9rem;
 }
 
+.conv-time {
+  font-size: 0.72rem;
+  color:var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow:ellipsis;
+}
+
 .conv-actions {
   display: none;
   gap: 0.2rem;
+  flex-shrink: 0;
 }
 
 .conv-item:hover .conv-actions {
   display: flex;
 }
 
-.conv-actions button {
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0 ;
   border: none;
+  border-radius: 7px;
   background: transparent;
+  color: var(--text-dim);
   cursor: pointer;
-  font-size: 0.8rem;
-  opacity: 0.7;
+  transition:
+    color 0.15s ease,
+    background 0.15s ease;
 }
 
-.conv-actions button:hover {
-  opacity: 1;
+.icon-btn:hover {
+  color: var(--accent);
+  background: var(--hover);
+}
+
+.icon-btn--danger:hover {
+  color: var(--danger);
 }
 
 .conv-empty {
@@ -230,7 +475,9 @@ async function onDelete(id: string) {
 
 /* ---- 右栏 ---- */
 .main {
+  position: relative;
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -238,24 +485,57 @@ async function onDelete(id: string) {
 
 .chat-body {
   flex: 1;
-  padding: 1.5rem;
+  min-height:0 ;
+  padding: 1rem 1rem 0.5rem;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 1rem;
   overflow-y: auto;
 }
 
 .hint {
-  margin: auto;
   color: var(--text-dim);
 }
 
 .msg {
+  position: relative;
   display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 1200px;
 }
 
 .msg.user {
-  justify-content: flex-end;
+  align-items: flex-end;
+}
+
+.msg.assistant {
+  align-items: flex-start;
+}
+
+.msg-meta {
+  position: absolute;
+  top: 100%;
+  padding: 0.1rem 0.3rem 0;
+  font-size: 0.7rem;
+  color: var(--text-dim);
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+.msg.user .msg-meta {
+  right: 0;
+}
+
+.msg.assistant .msg-meta {
+  left: 0;
+}
+
+.msg:hover .msg-meta {
+  opacity: 1;
 }
 
 .bubble {
@@ -283,53 +563,200 @@ async function onDelete(id: string) {
 .typing {
   opacity: 0.6;
 }
+/* ---- 右侧用户消息导航 ---- */
+.msg-nav {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  z-index: 5;
+  max-height: 60%;
+  display: flex;
+  align-items: center;
+}
+
+/* 折叠态：横杠 */
+.nav-dashes {
+  list-style: none;
+  margin: 0;
+  padding: 0.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-height: 100%;
+  overflow-y: auto;
+  scrollbar-width: none;
+  transition: opacity 0.15s ease;
+}
+
+.nav-dashes::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+.nav-dash {
+  align-self: flex-end;
+  width: 18px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--card-border);
+  transition:
+    width 0.15s ease,
+    background 0.15s ease;
+}
+
+.nav-dash.active {
+  width: 24px;
+  background: var(--accent);
+}
+
+/* 展开态：默认隐藏，悬停导航区时淡入 */
+.nav-panel {
+  --item-h: 2rem; /* 单条高度 */
+  --item-gap: 0.1rem; /* 条间距 */
+  position: absolute;
+  top: 50%;
+  right: 0;
+  transform: translateY(-50%) translateX(8px);
+  width: 240px;
+  /* 最多 20 条（19 个间距）+ 面板上下 padding 0.8rem，超出滚动；内容不足则按内容收缩 */
+  max-height: calc(10 * var(--item-h) + 9 * var(--item-gap) + 0.8rem);
+  overflow-y: auto;
+  padding: 0.4rem;
+  border-radius: 12px;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.15s ease,
+    transform 0.15s ease;
+}
+
+.msg-nav:hover .nav-dashes {
+  opacity: 0;
+}
+
+.msg-nav:hover .nav-panel {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(-50%) translateX(0);
+}
+
+.nav-panel-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--item-gap);
+}
+
+.nav-panel-item {
+  flex: 0 0 auto; /* 关键：不被压缩，超 20 条才真正滚动而不是挤扁 */
+  height: var(--item-h);
+  line-height: var(--item-h); /* 单行垂直居中，且不破坏 ellipsis */
+  padding: 0 0.6rem;
+  border-radius: 8px;
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    color 0.12s ease;
+}
+
+.nav-panel-item:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.nav-panel-item.active {
+  color: var(--accent);
+  background: var(--hover);
+}
+
+
 
 /* ---- 输入区 ---- */
 .composer {
-  border-top: 1px solid var(--card-border);
-  padding: 0.9rem 1.2rem 1.1rem;
+  padding: 0.6rem 1rem 0.9rem;
+  display: flex;
+  justify-content: center;
+}
+
+/* 一体化输入卡片：模型选择器 + 输入框 + 底部操作同在一张卡里 */
+.composer-card {
+  width: 100%;
+  max-width: 1200px;
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
-}
-
-.toolbar {
-  display: flex;
-  gap: 0.6rem;
-}
-
-.model-select {
-  padding: 0.4rem 0.7rem;
-  font-size: 0.85rem;
-  color: var(--text);
+  gap: 0.35rem;
+  padding: 0.55rem 0.7rem 0.6rem;
   background: var(--input-bg);
   border: 1px solid var(--input-border);
-  border-radius: 10px;
-  outline: none;
+  border-radius: 18px;
+  box-shadow: var(--shadow);
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.2s ease;
 }
 
-.input-row {
+.composer-card:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 12px 40px -18px rgba(109, 94, 252, 0.55);
+}
+
+.composer-top {
   display: flex;
-  gap: 0.7rem;
-  align-items: flex-end;
+  align-items: center;
 }
 
+/* 让模型选择器融入卡片顶部：去掉它自身的边框和背景，变成轻量标签 */
+.composer-top :deep(.ms-trigger) {
+  min-width: 0;
+  padding: 0.25rem 0.5rem;
+  border: none;
+  background: transparent;
+  border-radius: 8px;
+  font-size: 0.82rem;
+  color: var(--text-dim);
+}
+
+.composer-top :deep(.ms-trigger:hover:not(:disabled)) {
+  background: var(--hover);
+}
+
+/* 输入框更大，透明融入卡片 */
 .chat-textarea {
-  flex: 1;
+  width: 100%;
   resize: none;
-  max-height: 160px;
-  padding: 0.75rem 1rem;
-  font-size: 0.95rem;
+  min-height: 40px;
+  max-height: 200px;
+  padding: 0.25rem 0.5rem;
+  font-size: 1rem;
+  line-height: 1.5;
   font-family: inherit;
   color: var(--text);
-  background: var(--input-bg);
-  border: 1px solid var(--input-border);
-  border-radius: 12px;
+  background: transparent;
+  border: none;
   outline: none;
 }
 
-.chat-textarea:focus {
-  border-color: var(--accent);
+.chat-textarea::placeholder {
+  color: var(--text-dim);
+}
+
+.composer-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.composer-hint {
+  font-size: 0.72rem;
+  color: var(--text-dim);
 }
 
 @media (max-width: 720px) {
@@ -337,4 +764,80 @@ async function onDelete(id: string) {
     display: none;
   }
 }
+
+.list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.4rem;
+  padding: 0 0.2rem;
+}
+
+.list-title {
+  font-size: 0.75rem;
+  color: var(--text-dim);
+  letter-spacing: 0.04em;
+}
+
+.link-btn {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 0.8rem;
+  cursor: pointer;
+  padding: 0.2rem 0.3rem;
+  border-radius: 6px;
+}
+
+.link-btn:hover {
+  background: var(--hover);
+}
+
+.conv-check {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.conv-item.selected {
+  background: var(--hover);
+  border-color: var(--accent);
+}
+
+.batch-bar {
+  flex-shrink: 0;
+  margin-top: 0.6rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--card-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.82rem;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.select-all input {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.batch-del {
+  background: var(--danger);
+  color: #fff;
+}
+
+.batch-del:hover:not(:disabled) {
+  filter: brightness(1.05);
+}
+
 </style>
