@@ -22,6 +22,8 @@ export const useChatStore = defineStore('chat', () => {
   // 思考设置（会话级全局，随选中模型能力显隐）
   const thinkingEnabled = ref(true)
   const effort = ref<Effort | null>(null)
+  // 联网搜索开关（随模型能力显隐）
+  const webSearchEnabled = ref(false)
 
   // 会话与当前会话的消息
   const conversations = ref<Conversation[]>([])
@@ -85,6 +87,9 @@ export const useChatStore = defineStore('chat', () => {
       created_at: now,
       reasoning: '',
       reasoningStreaming: false,
+      prompt_tokens: null,
+      completion_tokens: null,
+      total_tokens: null,
     })
     // 关键：取回数组里的"响应式代理"再改它。
     // push 前的原始对象引用不是代理，直接改 Vue 侦测不到，界面不会逐字刷新。
@@ -104,6 +109,7 @@ export const useChatStore = defineStore('chat', () => {
         effortParam = effort.value
       }
     }
+    const webSearch = Boolean(model?.supports_builtin_search && webSearchEnabled.value)
 
     try {
       await sendMessageStream(
@@ -113,6 +119,7 @@ export const useChatStore = defineStore('chat', () => {
           content: text,
           thinking_mode: thinkingMode,
           effort: effortParam,
+          web_search: webSearch,
         },
         {
           onMeta: (conversationId) => {
@@ -129,6 +136,11 @@ export const useChatStore = defineStore('chat', () => {
           },
           onReasoningEnd: () => {
             assistant.reasoningStreaming = false
+          },
+          onUsage: (usage) => {
+            assistant.prompt_tokens = usage.prompt_tokens
+            assistant.completion_tokens = usage.completion_tokens
+            assistant.total_tokens = usage.total_tokens
           },
           onTitle: (title) => {
             const target = conversations.value.find((c) => c.id === currentId.value)
@@ -192,6 +204,7 @@ export const useChatStore = defineStore('chat', () => {
     selectedModelId,
     thinkingEnabled,
     effort,
+    webSearchEnabled,
     conversations,
     currentId,
     messages,

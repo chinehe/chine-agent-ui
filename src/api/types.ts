@@ -34,6 +34,7 @@ export interface LLMModel {
   supports_effort: boolean
   returns_reasoning_text: boolean
   supports_tools: boolean
+  supports_builtin_search: boolean
   context_window: number | null
 }
 
@@ -64,6 +65,10 @@ export interface Message {
   content: string
   model_id: string | null
   created_at: string
+  // 用量（assistant 消息有值；user 消息与旧数据为 null）
+  prompt_tokens?: number | null
+  completion_tokens?: number | null
+  total_tokens?: number | null
   // 以下为前端流式期间的临时字段，后端历史不返回（推理不持久化）
   reasoning?: string
   reasoningStreaming?: boolean

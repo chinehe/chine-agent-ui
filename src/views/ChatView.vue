@@ -21,6 +21,7 @@ const {
   selectedModelId,
   thinkingEnabled,
   effort,
+  webSearchEnabled,
   conversations,
   currentId,
   messages,
@@ -426,6 +427,9 @@ watch(draft, () => {
             <template v-if="m.role === 'assistant' && modelName(m.model_id)">
               · {{ modelName(m.model_id) }}
             </template>
+            <template v-if="m.role === 'assistant' && m.prompt_tokens != null">
+              · 输入 {{ m.prompt_tokens }} · 输出 {{ m.completion_tokens }} token
+            </template>
           </div>
         </div>
       </div>
@@ -528,6 +532,31 @@ watch(draft, () => {
                 {{ opt.label }}
               </button>
             </div>
+            <button
+              v-if="selectedModel?.supports_builtin_search"
+              type="button"
+              class="think-toggle"
+              :class="{ on: webSearchEnabled }"
+              :disabled="streaming"
+              @click="chat.webSearchEnabled = !webSearchEnabled"
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="9" />
+                <path d="M3 12h18" />
+                <path d="M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18z" />
+              </svg>
+              联网搜索
+            </button>
           </div>
 
           <textarea

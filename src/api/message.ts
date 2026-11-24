@@ -1,6 +1,13 @@
 import { http, runSingleFlightRefresh } from './http'
 import type { Effort, Message } from './types'
 
+// 用量
+export interface Usage {
+  prompt_tokens: number | null
+  completion_tokens: number | null
+  total_tokens: number | null
+}
+
 // 拉某会话的全部历史消息（后端按 created_at, id 升序）
 export async function listMessages(conversationId: string): Promise<Message[]> {
   const resp = await http.get<Message[]>(`/conversations/${conversationId}/messages`)
@@ -18,6 +25,7 @@ export interface ChatSendPayload {
   content: string
   thinking_mode?: 'off' | 'auto' | 'on'
   effort?: Effort
+  web_search?: boolean
 }
 
 // 流式事件回调
@@ -26,6 +34,7 @@ export interface ChatStreamHandlers {
   onDelta?: (content: string) => void
   onReasoning?: (content: string) => void
   onReasoningEnd?: () => void
+  onUsage?: (usage: Usage) => void
   onTitle?: (content: string) => void
   onError?: (message: string) => void
 }
@@ -60,6 +69,9 @@ function handleSSEFrame(frame: string, handlers: ChatStreamHandlers): void {
       break
     case 'reasoning_end':
       handlers.onReasoningEnd?.()
+      break
+    case 'usage':
+      handlers.onUsage?.(data)
       break
     case 'title':
       handlers.onTitle?.(data.title)
