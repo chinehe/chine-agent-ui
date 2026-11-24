@@ -5,38 +5,41 @@ import {
   batchDeleteConversations as apiBatchDelete,
 } from '@/api/conversation'
 
-import { listMessages } from "@/api/message"
-import { listModels } from "@/api/models"
-import type { Conversation, LLMModel, Message } from "@/api/types"
-import { defineStore } from "pinia"
-import { ref } from "vue"
+import { listMessages } from '@/api/message'
+import { listModels } from '@/api/models'
+import type { Conversation, Effort, LLMModel, Message } from '@/api/types'
+import { defineStore } from 'pinia'
+import { ref } from 'vue'
 
 import { sendMessageStream } from '@/api/message'
 
-
 // 使用聊天存储
-export const useChatStore = defineStore('chat',()=>{
-    // 模型
-    const models = ref<LLMModel[]>([])
-    const selectedModelId = ref<string | null>(null)
+export const useChatStore = defineStore('chat', () => {
+  // 模型
+  const models = ref<LLMModel[]>([])
+  const selectedModelId = ref<string | null>(null)
 
-    // 会话与当前会话的消息
-    const conversations  = ref<Conversation[]>([])
-    const currentId = ref<string|null>(null)
-    const messages = ref<Message[]>([])
-    const loadingMessage = ref<boolean>(false)
-    const streaming = ref(false)
-    // 当前流的中断器；非响应式，不用 ref
-    let abortController: AbortController | null = null
+  // 思考设置（会话级全局，随选中模型能力显隐）
+  const thinkingEnabled = ref(true)
+  const effort = ref<Effort | null>(null)
 
-    async function loadModels(){
-        models.value = await listModels()
-        if (!selectedModelId.value && models.value.length > 0){
-            selectedModelId.value = models.value[0]?.id ?? null
-        }
+  // 会话与当前会话的消息
+  const conversations = ref<Conversation[]>([])
+  const currentId = ref<string | null>(null)
+  const messages = ref<Message[]>([])
+  const loadingMessage = ref<boolean>(false)
+  const streaming = ref(false)
+  // 当前流的中断器；非响应式，不用 ref
+  let abortController: AbortController | null = null
+
+  async function loadModels() {
+    models.value = await listModels()
+    if (!selectedModelId.value && models.value.length > 0) {
+      selectedModelId.value = models.value[0]?.id ?? null
     }
+  }
 
-    async function loadConversations() {
+  async function loadConversations() {
     const page = await listConversations(1, 50)
     conversations.value = page.items
   }
@@ -74,12 +77,14 @@ export const useChatStore = defineStore('chat',()=>{
       model_id: null,
       created_at: now,
     })
-     messages.value.push({
+    messages.value.push({
       id: crypto.randomUUID(),
       role: 'assistant',
       content: '',
       model_id: modelId,
       created_at: now,
+      reasoning: '',
+      reasoningStreaming: false,
     })
     // 关键：取回数组里的"响应式代理"再改它。
     // push 前的原始对象引用不是代理，直接改 Vue 侦测不到，界面不会逐字刷新。
@@ -89,12 +94,25 @@ export const useChatStore = defineStore('chat',()=>{
     streaming.value = true
     abortController = new AbortController()
 
+    // 按选中模型能力，把思考设置映射成请求参数
+    const model = models.value.find((m) => m.id === modelId)
+    let thinkingMode: 'off' | 'auto' | 'on' = 'off'
+    let effortParam: Effort | undefined
+    if (model?.supports_thinking) {
+      thinkingMode = model.thinking_toggleable ? (thinkingEnabled.value ? 'on' : 'off') : 'auto'
+      if (model.supports_effort && thinkingEnabled.value && effort.value) {
+        effortParam = effort.value
+      }
+    }
+
     try {
       await sendMessageStream(
         {
           conversation_id: currentId.value ?? undefined,
           model_id: modelId,
           content: text,
+          thinking_mode: thinkingMode,
+          effort: effortParam,
         },
         {
           onMeta: (conversationId) => {
@@ -102,7 +120,15 @@ export const useChatStore = defineStore('chat',()=>{
             currentId.value = conversationId
           },
           onDelta: (delta) => {
+            assistant.reasoningStreaming = false
             assistant.content += delta
+          },
+          onReasoning: (delta) => {
+            assistant.reasoning = (assistant.reasoning ?? '') + delta
+            assistant.reasoningStreaming = true
+          },
+          onReasoningEnd: () => {
+            assistant.reasoningStreaming = false
           },
           onTitle: (title) => {
             const target = conversations.value.find((c) => c.id === currentId.value)
@@ -136,7 +162,6 @@ export const useChatStore = defineStore('chat',()=>{
     abortController?.abort()
   }
 
-
   async function rename(id: string, title: string) {
     const updated = await renameConversation(id, title)
     const target = conversations.value.find((c) => c.id === id)
@@ -165,6 +190,8 @@ export const useChatStore = defineStore('chat',()=>{
   return {
     models,
     selectedModelId,
+    thinkingEnabled,
+    effort,
     conversations,
     currentId,
     messages,
@@ -178,6 +205,6 @@ export const useChatStore = defineStore('chat',()=>{
     removeMany,
     streaming,
     send,
-    stop
+    stop,
   }
 })

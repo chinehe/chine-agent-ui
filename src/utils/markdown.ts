@@ -17,7 +17,6 @@ import markdown from 'highlight.js/lib/languages/markdown'
 import php from 'highlight.js/lib/languages/php'
 import java from 'highlight.js/lib/languages/java'
 
-
 hljs.registerLanguage('javascript', javascript)
 hljs.registerLanguage('typescript', typescript)
 hljs.registerLanguage('json', json)
@@ -29,8 +28,8 @@ hljs.registerLanguage('xml', xml)
 hljs.registerLanguage('css', css)
 hljs.registerLanguage('yaml', yaml)
 hljs.registerLanguage('markdown', markdown)
-hljs.registerLanguage('php',php)
-hljs.registerLanguage('java',java)
+hljs.registerLanguage('php', php)
+hljs.registerLanguage('java', java)
 
 // 别名
 hljs.registerAliases(['js'], { languageName: 'javascript' })
@@ -42,9 +41,9 @@ hljs.registerAliases(['py'], { languageName: 'python' })
 
 // markdown
 const md = new MarkdownIt({
-    html:true, // 不解析正文里的原始HTML，防止XSS
-    linkify: true, // 裸URL自动变链接
-    breaks:true, // 单个换行渲染成 <br>，贴合聊天习惯
+  html: true, // 不解析正文里的原始HTML，防止XSS
+  linkify: true, // 裸URL自动变链接
+  breaks: true, // 单个换行渲染成 <br>，贴合聊天习惯
 })
 
 // 代码块：自定义容器（语言标签 + 复制按钮），内部用highlight.js高亮

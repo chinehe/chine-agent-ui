@@ -28,6 +28,13 @@ export interface LLMModel {
   display_name: string
   description: string | null
   sort_order: number
+  // 能力位：前端据此显隐思考开关 / 等级选择器
+  supports_thinking: boolean
+  thinking_toggleable: boolean
+  supports_effort: boolean
+  returns_reasoning_text: boolean
+  supports_tools: boolean
+  context_window: number | null
 }
 
 // 会话
@@ -47,6 +54,9 @@ export interface ConversationPage {
   page_size: number
 }
 
+// 推理等级
+export type Effort = 'low' | 'medium' | 'high'
+
 // 消息
 export interface Message {
   id: string
@@ -54,4 +64,7 @@ export interface Message {
   content: string
   model_id: string | null
   created_at: string
+  // 以下为前端流式期间的临时字段，后端历史不返回（推理不持久化）
+  reasoning?: string
+  reasoningStreaming?: boolean
 }

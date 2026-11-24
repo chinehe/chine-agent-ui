@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed,nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 
 import { useChatStore } from '@/stores/chat'
-import { formatRelativeTime,formatAbsoluteTime } from '@/utils/time'
+import type { Effort, Message } from '@/api/types'
+import { formatRelativeTime, formatAbsoluteTime } from '@/utils/time'
 import ModelSelect from '@/components/ModelSelect.vue'
 import { renderMarkdown } from '@/utils/markdown'
 
@@ -15,8 +16,41 @@ function modelName(id: string | null): string {
 
 const chat = useChatStore()
 // state 用 storeToRefs 保持响应式；action 可直接从 chat 上调
-const { models, selectedModelId, conversations, currentId, messages, streaming, loadingMessage } =
-  storeToRefs(chat)
+const {
+  models,
+  selectedModelId,
+  thinkingEnabled,
+  effort,
+  conversations,
+  currentId,
+  messages,
+  streaming,
+  loadingMessage,
+} = storeToRefs(chat)
+
+// 当前选中的模型（读能力位，决定思考开关 / 等级选择器显隐）
+const selectedModel = computed(
+  () => models.value.find((m) => m.id === selectedModelId.value) ?? null,
+)
+
+// 推理等级档位
+const effortOptions: { value: Effort; label: string }[] = [
+  { value: 'low', label: '低' },
+  { value: 'medium', label: '中' },
+  { value: 'high', label: '高' },
+]
+
+// 思考过程折叠：思考中默认展开，结束后自动收起；用户手动展开的记在集合里
+const openReasoning = ref<Set<string>>(new Set())
+function toggleReasoning(id: string) {
+  const next = new Set(openReasoning.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  openReasoning.value = next
+}
+function isReasoningOpen(m: Message): boolean {
+  return Boolean(m.reasoningStreaming) || openReasoning.value.has(m.id)
+}
 
 const draft = ref('')
 const bodyRef = ref<HTMLElement | null>(null)
@@ -32,38 +66,32 @@ const selectedIds = ref<Set<string>>(new Set())
 // 计算是否所有都选择
 const allSelected = computed(
   () =>
-  conversations.value.length > 0 && 
-  conversations.value.every((c) => selectedIds.value.has(c.id))
+    conversations.value.length > 0 && conversations.value.every((c) => selectedIds.value.has(c.id)),
 )
 // 切换选择模式
-function toggleSelectionMode(){
+function toggleSelectionMode() {
   selectionMode.value = !selectionMode.value
   selectedIds.value = new Set() // 进出管理模式都清空选择
 }
 // 选择会话
-function toggleSelect(id: string){
+function toggleSelect(id: string) {
   // 整体换新Set复制，稳稳触发响应式
   const next = new Set(selectedIds.value)
-  if (next.has(id))
-    next.delete(id)
-  else 
-    next.add(id)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
 
-    selectedIds.value = next
+  selectedIds.value = next
 }
 // 选择所有会话
-function toggleSelectAll(){
-  selectedIds.value = allSelected.value
-    ? new Set()
-    : new Set(conversations.value.map((c) => c.id))
+function toggleSelectAll() {
+  selectedIds.value = allSelected.value ? new Set() : new Set(conversations.value.map((c) => c.id))
 }
 // 批量删除
-async function onBatchDelete(){
+async function onBatchDelete() {
   const ids = [...selectedIds.value]
-  if (ids.length === 0)
-    return
+  if (ids.length === 0) return
 
-  if(window.confirm(`确定删除选中的 ${ids.length} 个会话吗？此操作不可撤销。`)){
+  if (window.confirm(`确定删除选中的 ${ids.length} 个会话吗？此操作不可撤销。`)) {
     await chat.removeMany(ids)
     selectionMode.value = false
     selectedIds.value = new Set()
@@ -93,19 +121,17 @@ function jumpToBottom() {
 watch(
   messages,
   async () => {
-    if (autoFollow.value)
-      await scrollToBottom()
+    if (autoFollow.value) await scrollToBottom()
     updateActiveMessage()
   },
   { deep: true },
 )
 
-
 // 右侧用户消息导航：收集所有用户消息作锚点
 const userMessages = computed(() => messages.value.filter((m) => m.role === 'user'))
 
 // 当前视口对应的用户消息ID
-const activeId = ref<string | null >(null)
+const activeId = ref<string | null>(null)
 
 // 点击锚点，平滑滚动到对应消息并居中
 function scrollToMessage(id: string) {
@@ -122,15 +148,13 @@ function previewText(text: string): string {
 // 滚动计算
 // 用rAF 给滚动事件节流，避免高频计算
 let rafId = 0
-function onBodyScroll(){
-  if (rafId) 
-    return
-  rafId = requestAnimationFrame(() =>{
+function onBodyScroll() {
+  if (rafId) return
+  rafId = requestAnimationFrame(() => {
     rafId = 0
     updateActiveMessage()
     const body = bodyRef.value
-    if (!body)
-      return
+    if (!body) return
     // 距底部小于阈值视为在底部
     const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < BOTTOM_THERSHOLD
     autoFollow.value = nearBottom
@@ -139,12 +163,11 @@ function onBodyScroll(){
 }
 
 // 找出当前视口对应的用户消息
-function updateActiveMessage(){
+function updateActiveMessage() {
   const body = bodyRef.value
-  if (!body) 
-    return
+  if (!body) return
   const list = userMessages.value
-  if (list.length === 0){
+  if (list.length === 0) {
     activeId.value = null
     return
   }
@@ -152,9 +175,9 @@ function updateActiveMessage(){
   // 判定线：消息区顶部往下30%
   const line = body.getBoundingClientRect().top + body.clientHeight * 0.3
   let current = list[0]!.id
-  for (const um of list){
+  for (const um of list) {
     const el = body.querySelector<HTMLElement>(`[data-mid="${um.id}"]`)
-    if (el && el.getBoundingClientRect().top <= line){
+    if (el && el.getBoundingClientRect().top <= line) {
       current = um.id
     }
   }
@@ -249,17 +272,18 @@ watch(draft, () => {
   <div class="chat-layout container">
     <!-- 左：会话列表 -->
     <aside class="sidebar surface">
-      <button 
-        type="button" 
-        class="btn btn--primary btn--sm new-btn" 
-        :disabled="streaming || selectionMode" 
-        @click="onNew">
+      <button
+        type="button"
+        class="btn btn--primary btn--sm new-btn"
+        :disabled="streaming || selectionMode"
+        @click="onNew"
+      >
         ＋ 新对话
       </button>
       <div class="list-head">
         <span class="list-title">最近会话</span>
         <button
-          v-if = "conversations.length > 0"
+          v-if="conversations.length > 0"
           type="button"
           class="link-btn"
           @click="toggleSelectionMode"
@@ -272,10 +296,10 @@ watch(draft, () => {
           v-for="c in conversations"
           :key="c.id"
           class="conv-item"
-          :class="{ 
-            active: !selectionMode && c.id === currentId ,
-            selected: selectionMode && selectedIds.has(c.id)
-            }"
+          :class="{
+            active: !selectionMode && c.id === currentId,
+            selected: selectionMode && selectedIds.has(c.id),
+          }"
           @click="selectionMode ? toggleSelect(c.id) : onSelect(c.id)"
         >
           <input
@@ -292,16 +316,44 @@ watch(draft, () => {
             </span>
           </span>
           <span v-if="!selectionMode" class="conv-actions">
-            <button type="button" class="icon-btn" title="重命名" @click.stop="onRename(c.id, c.title)">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <button
+              type="button"
+              class="icon-btn"
+              title="重命名"
+              @click.stop="onRename(c.id, c.title)"
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
                 <path d="M12 20h9" />
                 <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z" />
               </svg>
             </button>
-            <button type="button" class="icon-btn icon-btn--danger" title="删除" @click.stop="onDelete(c.id)">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <button
+              type="button"
+              class="icon-btn icon-btn--danger"
+              title="删除"
+              @click.stop="onDelete(c.id)"
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
                 <path d="M3 6h18" />
                 <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
                 <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
@@ -334,16 +386,41 @@ watch(draft, () => {
         <p v-if="loadingMessage" class="hint">加载中…</p>
         <p v-else-if="messages.length === 0" class="hint">开始一段新对话吧 ✨</p>
         <div v-for="m in messages" :key="m.id" :data-mid="m.id" class="msg" :class="m.role">
+          <!-- 思考过程（可折叠） -->
+          <div
+            v-if="m.role === 'assistant' && m.reasoning"
+            class="reasoning"
+            :class="{ open: isReasoningOpen(m) }"
+          >
+            <button type="button" class="reasoning-head" @click="toggleReasoning(m.id)">
+              <svg
+                class="reasoning-caret"
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M9 6l6 6-6 6" />
+              </svg>
+              <span>{{ m.reasoningStreaming ? '思考中…' : '思考过程' }}</span>
+            </button>
+            <div v-if="isReasoningOpen(m)" class="reasoning-body">{{ m.reasoning }}</div>
+          </div>
           <!-- <div class="bubble">{{ m.content }}<span v-if="streaming && m.role === 'assistant' && m.content === ''" class="typing">…</span></div> -->
           <div
             v-if="m.role === 'assistant' && m.content"
             class="bubble markdown-body"
             v-html="renderMarkdown(m.content)"
           ></div>
-          <div v-else-if="m.role ==='assistant'" class="bubble">
+          <div v-else-if="m.role === 'assistant'" class="bubble">
             <span class="typing">...</span>
           </div>
-          <div v-else class="bubble">{{  m.content  }}</div>
+          <div v-else class="bubble">{{ m.content }}</div>
           <div class="msg-meta">
             {{ formatAbsoluteTime(m.created_at) }}
             <template v-if="m.role === 'assistant' && modelName(m.model_id)">
@@ -366,18 +443,18 @@ watch(draft, () => {
         </ul>
 
         <!-- 展开态 -->
-         <ul class="nav-panel surface">
+        <ul class="nav-panel surface">
           <li
             v-for="um in userMessages"
             :key="um.id"
             class="nav-panel-item"
-            :class="{ active: um.id  === activeId }"
+            :class="{ active: um.id === activeId }"
             :title="previewText(um.content)"
             @click="scrollToMessage(um.id)"
           >
-            {{  previewText(um.content) }}
+            {{ previewText(um.content) }}
           </li>
-         </ul>
+        </ul>
       </nav>
 
       <button
@@ -388,13 +465,21 @@ watch(draft, () => {
         aria-label="回到底部"
         @click="jumpToBottom"
       >
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-          stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
           <path d="M12 5v14" />
           <path d="M19 12l-7 7-7-7" />
         </svg>
       </button>
-
 
       <div class="composer">
         <div class="composer-card">
@@ -404,6 +489,45 @@ watch(draft, () => {
               :options="models"
               :disabled="streaming || models.length === 0"
             />
+            <button
+              v-if="selectedModel?.thinking_toggleable"
+              type="button"
+              class="think-toggle"
+              :class="{ on: thinkingEnabled }"
+              :disabled="streaming"
+              @click="chat.thinkingEnabled = !thinkingEnabled"
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path
+                  d="M12 3a6 6 0 0 0-4 10.5V17a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-3.5A6 6 0 0 0 12 3z"
+                />
+                <path d="M9 21h6" />
+              </svg>
+              深度思考
+            </button>
+            <div v-if="selectedModel?.supports_effort && thinkingEnabled" class="effort-pills">
+              <button
+                v-for="opt in effortOptions"
+                :key="opt.value"
+                type="button"
+                class="effort-pill"
+                :class="{ on: effort === opt.value }"
+                :disabled="streaming"
+                @click="chat.effort = effort === opt.value ? null : opt.value"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
           </div>
 
           <textarea
@@ -443,7 +567,7 @@ watch(draft, () => {
   display: flex;
   gap: 0.8rem;
   /** 左右留白，比全局 .container 更紧凑 */
-  padding: clamp(0.6rem,1.2vh,0.9rem) clamp(0.6rem,1.2vw,1rem);
+  padding: clamp(0.6rem, 1.2vh, 0.9rem) clamp(0.6rem, 1.2vw, 1rem);
 }
 
 /* ---- 左栏 ---- */
@@ -489,11 +613,11 @@ watch(draft, () => {
 
 .conv-item.active {
   background: var(--hover);
-  border-color: var(--accent)
+  border-color: var(--accent);
 }
 
 .conv-main {
-  flex:1;
+  flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -510,10 +634,10 @@ watch(draft, () => {
 
 .conv-time {
   font-size: 0.72rem;
-  color:var(--text-dim);
+  color: var(--text-dim);
   white-space: nowrap;
   overflow: hidden;
-  text-overflow:ellipsis;
+  text-overflow: ellipsis;
 }
 
 .conv-actions {
@@ -532,7 +656,7 @@ watch(draft, () => {
   justify-content: center;
   width: 26px;
   height: 26px;
-  padding: 0 ;
+  padding: 0;
   border: none;
   border-radius: 7px;
   background: transparent;
@@ -570,7 +694,7 @@ watch(draft, () => {
 
 .chat-body {
   flex: 1;
-  min-height:0 ;
+  min-height: 0;
   padding: 1rem 1rem 0.5rem;
   display: flex;
   flex-direction: column;
@@ -789,8 +913,6 @@ watch(draft, () => {
   background: var(--hover);
   transform: translateX(-50%) translateY(-2px);
 }
-
-
 
 /* ---- 输入区 ---- */
 .composer {
@@ -1108,5 +1230,97 @@ watch(draft, () => {
   padding: 0;
 }
 
+/* ---- 思考过程 ---- */
+.reasoning {
+  align-self: flex-start;
+  max-width: 76%;
+  margin-bottom: 0.4rem;
+}
 
+.reasoning-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--card-border);
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--text-dim);
+  font-size: 0.78rem;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.reasoning-head:hover {
+  color: var(--text);
+}
+
+.reasoning-caret {
+  transition: transform 0.15s ease;
+}
+
+.reasoning.open .reasoning-caret {
+  transform: rotate(90deg);
+}
+
+.reasoning-body {
+  margin-top: 0.4rem;
+  padding: 0.5rem 0.8rem;
+  border-left: 2px solid var(--card-border);
+  color: var(--text-dim);
+  font-size: 0.85rem;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ---- 输入区思考控件 ---- */
+.composer-top {
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.think-toggle,
+.effort-pill {
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--input-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 0.8rem;
+  cursor: pointer;
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+.think-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.think-toggle:hover:not(:disabled),
+.effort-pill:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.think-toggle.on,
+.effort-pill.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.effort-pills {
+  display: inline-flex;
+  gap: 0.25rem;
+}
+
+.think-toggle:disabled,
+.effort-pill:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 </style>
