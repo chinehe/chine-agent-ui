@@ -21,6 +21,11 @@ const { models, selectedModelId, conversations, currentId, messages, streaming, 
 const draft = ref('')
 const bodyRef = ref<HTMLElement | null>(null)
 
+// 自动跟随：仅当用户停在底部附近时，新内容才自动滚到底；上滑离开底部即暂停并显示”回到底部“
+const autoFollow = ref(true)
+const showToBottom = ref(false)
+const BOTTOM_THERSHOLD = 80
+
 // 批量管理
 const selectionMode = ref(false)
 const selectedIds = ref<Set<string>>(new Set())
@@ -77,11 +82,19 @@ async function scrollToBottom() {
   }
 }
 
+// 回到底部
+function jumpToBottom() {
+  autoFollow.value = true
+  showToBottom.value = false
+  scrollToBottom()
+}
+
 // 消息内容变化（含流式逐字拼接）时滚到底部
 watch(
   messages,
   async () => {
-    await scrollToBottom()
+    if (autoFollow.value)
+      await scrollToBottom()
     updateActiveMessage()
   },
   { deep: true },
@@ -115,6 +128,13 @@ function onBodyScroll(){
   rafId = requestAnimationFrame(() =>{
     rafId = 0
     updateActiveMessage()
+    const body = bodyRef.value
+    if (!body)
+      return
+    // 距底部小于阈值视为在底部
+    const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < BOTTOM_THERSHOLD
+    autoFollow.value = nearBottom
+    showToBottom.value = !nearBottom
   })
 }
 
@@ -147,6 +167,7 @@ async function onSend() {
   }
   const text = draft.value
   draft.value = ''
+  autoFollow.value = true
   await chat.send(text)
 }
 
@@ -162,6 +183,7 @@ function onNew() {
   if (streaming.value) {
     return
   }
+  autoFollow.value = true
   chat.newConversation()
   draft.value = ''
 }
@@ -170,6 +192,7 @@ function onSelect(id: string) {
   if (streaming.value || id === currentId.value) {
     return
   }
+  autoFollow.value = true
   chat.selectConversation(id)
 }
 
@@ -356,6 +379,22 @@ watch(draft, () => {
           </li>
          </ul>
       </nav>
+
+      <button
+        v-if="showToBottom"
+        type="button"
+        class="to-bottom"
+        title="回到底部"
+        aria-label="回到底部"
+        @click="jumpToBottom"
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 5v14" />
+          <path d="M19 12l-7 7-7-7" />
+        </svg>
+      </button>
+
 
       <div class="composer">
         <div class="composer-card">
@@ -721,6 +760,34 @@ watch(draft, () => {
 .nav-panel-item.active {
   color: var(--accent);
   background: var(--hover);
+}
+
+/* 回到底部浮标 */
+.to-bottom {
+  position: absolute;
+  bottom: 96px; /* 悬在输入卡片上方，必要时按你卡片高度微调 */
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--card-border);
+  background: var(--input-bg);
+  color: var(--text);
+  border-radius: 50%;
+  box-shadow: var(--shadow);
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    transform 0.15s ease;
+}
+
+.to-bottom:hover {
+  background: var(--hover);
+  transform: translateX(-50%) translateY(-2px);
 }
 
 
