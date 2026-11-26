@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 
 import { useChatStore } from '@/stores/chat'
-import type { Effort } from '@/api/types'
+import type { Effort, MessageSegment } from '@/api/types'
 import { formatRelativeTime, formatAbsoluteTime } from '@/utils/time'
 import ModelSelect from '@/components/ModelSelect.vue'
 import { renderMarkdown } from '@/utils/markdown'
@@ -60,6 +60,126 @@ function toggleSeg(mid: string, i: number) {
 // 思考段：思考中默认展开，结束后自动收起；用户手动展开的记在集合里
 function isSegOpen(mid: string, i: number, streaming?: boolean): boolean {
   return Boolean(streaming) || openSegs.value.has(segKey(mid, i))
+}
+
+// ---- assistant 段落 → 展示块：把相邻的工具段聚合成一个“工具组” ----
+type ToolSeg = Extract<MessageSegment, { kind: 'tool' }> & { idx: number }
+type DisplayBlock =
+  | { kind: 'reasoning'; idx: number; key: string; text: string; streaming?: boolean }
+  | { kind: 'text'; idx: number; key: string; text: string }
+  | { kind: 'toolGroup'; idx: number; key: string; tools: ToolSeg[] }
+
+function displayBlocks(segments?: MessageSegment[]): DisplayBlock[] {
+  const out: DisplayBlock[] = []
+  if (!segments) return out
+  let group: Extract<DisplayBlock, { kind: 'toolGroup' }> | null = null
+  segments.forEach((seg, i) => {
+    if (seg.kind === 'tool') {
+      if (!group) {
+        group = { kind: 'toolGroup', idx: i, key: `tg${i}`, tools: [] }
+        out.push(group)
+      }
+      group.tools.push({ ...seg, idx: i })
+    } else {
+      group = null
+      if (seg.kind === 'reasoning')
+        out.push({ kind: 'reasoning', idx: i, key: `r${i}`, text: seg.text, streaming: seg.streaming })
+      else out.push({ kind: 'text', idx: i, key: `t${i}`, text: seg.text })
+    }
+  })
+  return out
+}
+
+// 工具组是否还有未返回结果的调用（执行中则自动展开）
+function toolGroupPending(tools: ToolSeg[]): boolean {
+  return tools.some((t) => t.result === undefined)
+}
+
+// 工具组折叠：执行中默认展开，全部完成后自动收起；用户手动展开的记在集合里
+const toolGroupsOpen = ref<Set<string>>(new Set())
+function tgKey(mid: string, idx: number): string {
+  return `${mid}#tg#${idx}`
+}
+function toggleToolGroup(mid: string, idx: number) {
+  const k = tgKey(mid, idx)
+  const next = new Set(toolGroupsOpen.value)
+  if (next.has(k)) next.delete(k)
+  else next.add(k)
+  toolGroupsOpen.value = next
+}
+function isToolGroupOpen(mid: string, idx: number, pending: boolean): boolean {
+  return pending || toolGroupsOpen.value.has(tgKey(mid, idx))
+}
+
+// 单次调用的 Details 折叠：默认收起，纯手动
+const toolDetailsOpen = ref<Set<string>>(new Set())
+function tdKey(mid: string, idx: number): string {
+  return `${mid}#td#${idx}`
+}
+function toggleToolDetails(mid: string, idx: number) {
+  const k = tdKey(mid, idx)
+  const next = new Set(toolDetailsOpen.value)
+  if (next.has(k)) next.delete(k)
+  else next.add(k)
+  toolDetailsOpen.value = next
+}
+function isToolDetailsOpen(mid: string, idx: number): boolean {
+  return toolDetailsOpen.value.has(tdKey(mid, idx))
+}
+
+// 工具名 → 友好标签（未命中回退原名）
+const TOOL_LABELS: Record<string, string> = {
+  weather: '天气查询',
+  calculator: '计算',
+}
+function toolLabel(name: string): string {
+  return TOOL_LABELS[name] ?? name
+}
+
+// 工具卡主参数徽标：从 arguments(JSON) 里挑一个有代表性的值
+const BADGE_KEYS = [
+  'path',
+  'file',
+  'filename',
+  'query',
+  'q',
+  'expression',
+  'expr',
+  'city',
+  'location',
+  'url',
+  'name',
+  'symbol',
+]
+function truncate(s: string, n: number): string {
+  return s.length > n ? `${s.slice(0, n)}…` : s
+}
+function toolBadge(args: string): string {
+  try {
+    const o = JSON.parse(args) as Record<string, unknown>
+    if (o && typeof o === 'object') {
+      for (const k of BADGE_KEYS) {
+        const v = o[k]
+        if (typeof v === 'string' && v) return truncate(v, 48)
+        if (typeof v === 'number') return String(v)
+      }
+      for (const v of Object.values(o)) {
+        if (typeof v === 'string' && v) return truncate(v, 48)
+        if (typeof v === 'number') return String(v)
+      }
+    }
+  } catch {
+    // 非 JSON 直接截断原文
+  }
+  return truncate(args ?? '', 48)
+}
+// Details 里参数美化（能解析就缩进成多行）
+function prettyArgs(args: string): string {
+  try {
+    return JSON.stringify(JSON.parse(args), null, 2)
+  } catch {
+    return args ?? ''
+  }
 }
 
 const toolMenuOpen = ref(false)
@@ -401,16 +521,16 @@ watch(draft, () => {
         <div v-for="m in messages" :key="m.id" :data-mid="m.id" class="msg" :class="m.role">
           <!-- assistant：按段落到达顺序渲染（推理 / 工具 / 文本 交错） -->
           <template v-if="m.role === 'assistant'">
-            <template v-for="(seg, i) in m.segments" :key="i">
+            <template v-for="blk in displayBlocks(m.segments)" :key="blk.key">
               <!-- 推理段 -->
               <div
-                v-if="seg.kind === 'reasoning'"
+                v-if="blk.kind === 'reasoning'"
                 class="reasoning"
-                :class="{ open: isSegOpen(m.id, i, seg.streaming) }"
+                :class="{ open: isSegOpen(m.id, blk.idx, blk.streaming) }"
               >
-                <button type="button" class="reasoning-head" @click="toggleSeg(m.id, i)">
+                <button type="button" class="reasoning-head" @click="toggleSeg(m.id, blk.idx)">
                   <svg
-                    class="reasoning-caret"
+                    class="caret"
                     width="12"
                     height="12"
                     viewBox="0 0 24 24"
@@ -423,34 +543,102 @@ watch(draft, () => {
                   >
                     <path d="M9 6l6 6-6 6" />
                   </svg>
-                  <span>{{ seg.streaming ? '思考中…' : '思考过程' }}</span>
+                  <span>{{ blk.streaming ? '思考中…' : '已深度思考' }}</span>
                 </button>
-                <div v-if="isSegOpen(m.id, i, seg.streaming)" class="reasoning-body">
-                  {{ seg.text }}
-                </div>
+                <div
+                  v-if="isSegOpen(m.id, blk.idx, blk.streaming)"
+                  class="reasoning-body markdown-body"
+                  v-html="renderMarkdown(blk.text)"
+                ></div>
               </div>
-              <!-- 工具段 -->
+              <!-- 工具组（相邻多次调用聚合） -->
               <div
-                v-else-if="seg.kind === 'tool'"
-                class="tool-step"
-                :class="{ error: seg.isError }"
+                v-else-if="blk.kind === 'toolGroup'"
+                class="tool-group"
+                :class="{ open: isToolGroupOpen(m.id, blk.idx, toolGroupPending(blk.tools)) }"
               >
-                <div class="tool-step-head">
-                  <span>🔧 {{ seg.name }}</span>
-                  <code class="tool-step-args">{{ seg.arguments }}</code>
+                <button
+                  type="button"
+                  class="tool-group-head"
+                  @click="toggleToolGroup(m.id, blk.idx)"
+                >
+                  <svg
+                    class="caret"
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M9 6l6 6-6 6" />
+                  </svg>
+                  <span>{{ blk.tools.length }} 次工具调用</span>
+                </button>
+                <div
+                  v-if="isToolGroupOpen(m.id, blk.idx, toolGroupPending(blk.tools))"
+                  class="tool-group-body"
+                >
+                  <div
+                    v-for="t in blk.tools"
+                    :key="t.id"
+                    class="tool-card"
+                    :class="{ error: t.isError }"
+                  >
+                    <div class="tool-card-head">
+                      <svg
+                        class="tool-card-icon"
+                        width="15"
+                        height="15"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.8"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M14.7 6.3a4 4 0 0 0-5.4 5.3L3 18v3h3l6.4-6.3a4 4 0 0 0 5.3-5.4l-2.6 2.6-2-2 2.6-2.6z"
+                        />
+                      </svg>
+                      <span class="tool-card-name">{{ toolLabel(t.name) }}</span>
+                      <code v-if="toolBadge(t.arguments)" class="tool-card-badge">{{
+                        toolBadge(t.arguments)
+                      }}</code>
+                      <span v-if="t.result === undefined" class="tool-card-status">执行中…</span>
+                      <button
+                        v-else
+                        type="button"
+                        class="tool-card-toggle"
+                        @click="toggleToolDetails(m.id, t.idx)"
+                      >
+                        {{ isToolDetailsOpen(m.id, t.idx) ? '收起' : 'Details' }}
+                      </button>
+                    </div>
+                    <div v-if="isToolDetailsOpen(m.id, t.idx)" class="tool-card-details">
+                      <div class="tool-detail-label">参数</div>
+                      <pre class="tool-console">{{ prettyArgs(t.arguments) }}</pre>
+                      <template v-if="t.result !== undefined">
+                        <div class="tool-detail-label">结果</div>
+                        <pre class="tool-console" :class="{ error: t.isError }">{{ t.result }}</pre>
+                      </template>
+                    </div>
+                  </div>
                 </div>
-                <div v-if="seg.result !== undefined" class="tool-step-result">{{ seg.result }}</div>
-                <div v-else class="tool-step-result pending">执行中…</div>
               </div>
-              <!-- 文本段 -->
+              <!-- 文本段（回答，无气泡） -->
               <div
-                v-else-if="seg.kind === 'text' && seg.text"
-                class="bubble markdown-body"
-                v-html="renderMarkdown(seg.text)"
+                v-else-if="blk.kind === 'text' && blk.text"
+                class="answer markdown-body"
+                v-html="renderMarkdown(blk.text)"
               ></div>
             </template>
             <!-- 还没有任何段落 → 打字占位 -->
-            <div v-if="!m.segments || m.segments.length === 0" class="bubble">
+            <div v-if="!m.segments || m.segments.length === 0" class="answer">
               <span class="typing">...</span>
             </div>
           </template>
@@ -802,7 +990,7 @@ watch(draft, () => {
 .chat-body {
   flex: 1;
   min-height: 0;
-  padding: 1rem 1rem 0.5rem;
+  padding: 1rem 5rem 0.5rem;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -864,10 +1052,13 @@ watch(draft, () => {
   word-break: break-word;
 }
 
-.msg.assistant .bubble {
-  background: var(--hover);
-  border: 1px solid var(--card-border);
-  border-top-left-radius: 4px;
+/* 助手回答：无气泡，左对齐铺开 */
+.answer {
+  align-self: stretch;
+  width: 100%;
+  font-size: 0.95rem;
+  line-height: 1.7;
+  word-break: break-word;
 }
 
 .msg.user .bubble {
@@ -1280,6 +1471,17 @@ watch(draft, () => {
   max-width: 100%;
 }
 
+/* 数学公式：块级公式窄屏横向滚动，避免溢出撑破气泡 */
+.markdown-body :deep(.katex-display) {
+  margin: 0.6em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.2em 0;
+}
+.markdown-body :deep(.katex) {
+  font-size: 1.05em;
+}
+
 /* ---- 代码块：自定义容器 + highlight.js ---- */
 .markdown-body :deep(.code-block) {
   margin: 0.8em 0;
@@ -1362,11 +1564,13 @@ watch(draft, () => {
   color: var(--text);
 }
 
-.reasoning-caret {
+.caret {
+  flex-shrink: 0;
   transition: transform 0.15s ease;
 }
 
-.reasoning.open .reasoning-caret {
+.reasoning.open .caret,
+.tool-group.open .caret {
   transform: rotate(90deg);
 }
 
@@ -1377,7 +1581,6 @@ watch(draft, () => {
   color: var(--text-dim);
   font-size: 0.85rem;
   line-height: 1.6;
-  white-space: pre-wrap;
   word-break: break-word;
 }
 
@@ -1526,58 +1729,142 @@ watch(draft, () => {
   color: var(--text);
 }
 
-/* ---- 工具步骤 ---- */
-.tool-steps {
+/* ---- 工具组 ---- */
+.tool-group {
   align-self: flex-start;
+  width: 100%;
   max-width: 76%;
+  margin-bottom: 0.4rem;
+}
+
+.tool-group-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--card-border);
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--text-dim);
+  font-size: 0.78rem;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.tool-group-head:hover {
+  color: var(--text);
+}
+
+.tool-group-body {
+  margin-top: 0.4rem;
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
-  margin-bottom: 0.4rem;
 }
 
-.tool-step {
-  align-self: flex-start;
-  max-width: 76%;
-  margin-bottom: 0.4rem;
-  padding: 0.5rem 0.7rem;
+/* 单次工具调用卡片 */
+.tool-card {
   border: 1px solid var(--card-border);
-  border-left: 3px solid var(--accent);
   border-radius: 10px;
   background: var(--hover);
-  font-size: 0.82rem;
+  overflow: hidden;
 }
 
-.tool-step.error {
-  border-left-color: var(--danger);
+.tool-card.error {
+  border-color: var(--danger);
 }
 
-.tool-step-head {
+.tool-card-head {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  flex-wrap: wrap;
+  padding: 0.5rem 0.7rem;
 }
 
-.tool-step-args {
+.tool-card-icon {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.tool-card.error .tool-card-icon {
+  color: var(--danger);
+}
+
+.tool-card-name {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.tool-card-badge {
+  min-width: 0;
+  padding: 0.1rem 0.45rem;
+  border-radius: 6px;
+  background: var(--input-bg);
+  border: 1px solid var(--card-border);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.76rem;
+  font-size: 0.74rem;
   color: var(--text-dim);
-  word-break: break-all;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.tool-step-result {
-  margin-top: 0.35rem;
-  padding-top: 0.35rem;
-  border-top: 1px dashed var(--card-border);
+.tool-card-status {
+  font-size: 0.76rem;
+  font-style: italic;
   color: var(--text-dim);
+  opacity: 0.8;
+}
+
+.tool-card-toggle {
+  margin-left: auto;
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 0.75rem;
+  cursor: pointer;
+  padding: 0.15rem 0.45rem;
+  border-radius: 6px;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.tool-card-toggle:hover {
+  background: var(--input-bg);
+  color: var(--text);
+}
+
+.tool-card-details {
+  padding: 0 0.7rem 0.6rem;
+}
+
+.tool-detail-label {
+  margin: 0.4rem 0 0.25rem;
+  font-size: 0.72rem;
+  letter-spacing: 0.03em;
+  color: var(--text-dim);
+  text-transform: uppercase;
+}
+
+.tool-console {
+  margin: 0;
+  padding: 0.55rem 0.7rem;
+  border-radius: 8px;
+  background: #0d1117;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #c9d1d9;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
-.tool-step-result.pending {
-  font-style: italic;
-  opacity: 0.7;
+.tool-console.error {
+  color: #ff9a9a;
 }
 
 </style>

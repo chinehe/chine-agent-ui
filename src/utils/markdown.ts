@@ -1,6 +1,9 @@
 import MarkdownIt from 'markdown-it'
 import hljs from 'highlight.js/lib/core'
 import 'highlight.js/styles/github-dark.css'
+import katex from 'katex'
+import 'katex/dist/katex.min.css'
+import texmath from 'markdown-it-texmath'
 
 // 注册语言
 import javascript from 'highlight.js/lib/languages/javascript'
@@ -62,6 +65,14 @@ md.renderer.rules.fence = (tokens, idx) => {
     label,
   )}">${highlighted}</code></pre></div>`
 }
+
+// 数学公式：KaTeX 渲染。同时支持 $…$ / $$…$$（dollars）和 \(…\) / \[…\]（brackets），
+// 大模型这几种定界符都可能输出。throwOnError:false 遇到非法公式退回原文而不是报错。
+md.use(texmath, {
+  engine: katex,
+  delimiters: ['dollars', 'brackets'],
+  katexOptions: { throwOnError: false },
+})
 
 // 链接统一在新标签打开
 const defaultLinkOpen =
