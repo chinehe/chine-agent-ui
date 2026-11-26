@@ -17,11 +17,15 @@ export async function createConversation(title?: string): Promise<Conversation> 
   return resp.data
 }
 
-// 重命名，返回更新后的会话
-export async function renameConversation(id: string, title: string): Promise<Conversation> {
-  const resp = await http.patch<Conversation>(`/conversations/${id}`, { title })
+// 更新会话（部分更新：标题 / 工具勾选 / 策略），对应后端 PATCH /conversations/{id}
+export async function updateConversation(
+  id: string,
+  patch: { title?: string; enabled_tools?: string[]; strategy?: string | null },
+): Promise<Conversation> {
+  const resp = await http.patch<Conversation>(`/conversations/${id}`, patch)
   return resp.data
 }
+
 
 // 删除单个（204）
 export async function deleteConversation(id: string): Promise<void> {

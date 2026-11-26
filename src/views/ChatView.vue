@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 
 import { useChatStore } from '@/stores/chat'
-import type { Effort, Message } from '@/api/types'
+import type { Effort } from '@/api/types'
 import { formatRelativeTime, formatAbsoluteTime } from '@/utils/time'
 import ModelSelect from '@/components/ModelSelect.vue'
 import { renderMarkdown } from '@/utils/markdown'
@@ -22,6 +22,10 @@ const {
   thinkingEnabled,
   effort,
   webSearchEnabled,
+  availableTools,
+  availableStrategies,
+  enabledTools,
+  selectedStrategy,
   conversations,
   currentId,
   messages,
@@ -42,16 +46,23 @@ const effortOptions: { value: Effort; label: string }[] = [
 ]
 
 // 思考过程折叠：思考中默认展开，结束后自动收起；用户手动展开的记在集合里
-const openReasoning = ref<Set<string>>(new Set())
-function toggleReasoning(id: string) {
-  const next = new Set(openReasoning.value)
-  if (next.has(id)) next.delete(id)
-  else next.add(id)
-  openReasoning.value = next
+const openSegs = ref<Set<string>>(new Set())
+function segKey(mid: string, i: number): string {
+  return `${mid}#${i}`
 }
-function isReasoningOpen(m: Message): boolean {
-  return Boolean(m.reasoningStreaming) || openReasoning.value.has(m.id)
+function toggleSeg(mid: string, i: number) {
+  const k = segKey(mid, i)
+  const next = new Set(openSegs.value)
+  if (next.has(k)) next.delete(k)
+  else next.add(k)
+  openSegs.value = next
 }
+// 思考段：思考中默认展开，结束后自动收起；用户手动展开的记在集合里
+function isSegOpen(mid: string, i: number, streaming?: boolean): boolean {
+  return Boolean(streaming) || openSegs.value.has(segKey(mid, i))
+}
+
+const toolMenuOpen = ref(false)
 
 const draft = ref('')
 const bodyRef = ref<HTMLElement | null>(null)
@@ -101,6 +112,7 @@ async function onBatchDelete() {
 
 onMounted(() => {
   chat.loadModels()
+  chat.loadAgentMeta()
   chat.loadConversations()
 })
 
@@ -387,40 +399,62 @@ watch(draft, () => {
         <p v-if="loadingMessage" class="hint">加载中…</p>
         <p v-else-if="messages.length === 0" class="hint">开始一段新对话吧 ✨</p>
         <div v-for="m in messages" :key="m.id" :data-mid="m.id" class="msg" :class="m.role">
-          <!-- 思考过程（可折叠） -->
-          <div
-            v-if="m.role === 'assistant' && m.reasoning"
-            class="reasoning"
-            :class="{ open: isReasoningOpen(m) }"
-          >
-            <button type="button" class="reasoning-head" @click="toggleReasoning(m.id)">
-              <svg
-                class="reasoning-caret"
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
+          <!-- assistant：按段落到达顺序渲染（推理 / 工具 / 文本 交错） -->
+          <template v-if="m.role === 'assistant'">
+            <template v-for="(seg, i) in m.segments" :key="i">
+              <!-- 推理段 -->
+              <div
+                v-if="seg.kind === 'reasoning'"
+                class="reasoning"
+                :class="{ open: isSegOpen(m.id, i, seg.streaming) }"
               >
-                <path d="M9 6l6 6-6 6" />
-              </svg>
-              <span>{{ m.reasoningStreaming ? '思考中…' : '思考过程' }}</span>
-            </button>
-            <div v-if="isReasoningOpen(m)" class="reasoning-body">{{ m.reasoning }}</div>
-          </div>
-          <!-- <div class="bubble">{{ m.content }}<span v-if="streaming && m.role === 'assistant' && m.content === ''" class="typing">…</span></div> -->
-          <div
-            v-if="m.role === 'assistant' && m.content"
-            class="bubble markdown-body"
-            v-html="renderMarkdown(m.content)"
-          ></div>
-          <div v-else-if="m.role === 'assistant'" class="bubble">
-            <span class="typing">...</span>
-          </div>
+                <button type="button" class="reasoning-head" @click="toggleSeg(m.id, i)">
+                  <svg
+                    class="reasoning-caret"
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M9 6l6 6-6 6" />
+                  </svg>
+                  <span>{{ seg.streaming ? '思考中…' : '思考过程' }}</span>
+                </button>
+                <div v-if="isSegOpen(m.id, i, seg.streaming)" class="reasoning-body">
+                  {{ seg.text }}
+                </div>
+              </div>
+              <!-- 工具段 -->
+              <div
+                v-else-if="seg.kind === 'tool'"
+                class="tool-step"
+                :class="{ error: seg.isError }"
+              >
+                <div class="tool-step-head">
+                  <span>🔧 {{ seg.name }}</span>
+                  <code class="tool-step-args">{{ seg.arguments }}</code>
+                </div>
+                <div v-if="seg.result !== undefined" class="tool-step-result">{{ seg.result }}</div>
+                <div v-else class="tool-step-result pending">执行中…</div>
+              </div>
+              <!-- 文本段 -->
+              <div
+                v-else-if="seg.kind === 'text' && seg.text"
+                class="bubble markdown-body"
+                v-html="renderMarkdown(seg.text)"
+              ></div>
+            </template>
+            <!-- 还没有任何段落 → 打字占位 -->
+            <div v-if="!m.segments || m.segments.length === 0" class="bubble">
+              <span class="typing">...</span>
+            </div>
+          </template>
+          <!-- user -->
           <div v-else class="bubble">{{ m.content }}</div>
           <div class="msg-meta">
             {{ formatAbsoluteTime(m.created_at) }}
@@ -557,6 +591,50 @@ watch(draft, () => {
               </svg>
               联网搜索
             </button>
+            <!-- 工具勾选 -->
+            <div
+              v-if="selectedModel?.supports_tools && availableTools.length"
+              class="tool-picker"
+            >
+              <button
+                type="button"
+                class="think-toggle"
+                :class="{ on: enabledTools.length > 0 }"
+                :disabled="streaming"
+                @click="toolMenuOpen = !toolMenuOpen"
+              >
+                🧰 工具<span v-if="enabledTools.length"> ({{ enabledTools.length }})</span>
+              </button>
+              <div v-if="toolMenuOpen" class="tool-menu surface">
+                <label
+                  v-for="t in availableTools"
+                  :key="t.name"
+                  class="tool-opt"
+                  :title="t.description"
+                >
+                  <input
+                    type="checkbox"
+                    :checked="enabledTools.includes(t.name)"
+                    @change="chat.toggleTool(t.name)"
+                  />
+                  <span class="tool-opt-name">{{ t.name }}</span>
+                  <span class="tool-opt-desc">{{ t.description }}</span>
+                </label>
+              </div>
+            </div>
+
+            <!-- 策略选择（多于一种才显示）-->
+            <select
+              v-if="availableStrategies.length > 0"
+              v-model="selectedStrategy"
+              class="strategy-select"
+              :disabled="streaming"
+            >
+              <option :value="null">默认策略</option>
+              <option v-for="s in availableStrategies" :key="s.name" :value="s.name">
+                {{ s.name }}
+              </option>
+            </select>
           </div>
 
           <textarea
@@ -1352,4 +1430,154 @@ watch(draft, () => {
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* ---- 工具勾选 ---- */
+.tool-picker {
+  position: relative;
+}
+
+.tool-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 10;
+  width: 280px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 0.4rem;
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.tool-opt {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: auto auto;
+  column-gap: 0.5rem;
+  align-items: center;
+  padding: 0.4rem 0.5rem;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.tool-opt:hover {
+  background: var(--hover);
+}
+
+.tool-opt input {
+  grid-row: 1 / 3;
+  accent-color: var(--accent);
+}
+
+.tool-opt-name {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.tool-opt-desc {
+  grid-column: 2;
+  font-size: 0.74rem;
+  color: var(--text-dim);
+}
+
+.strategy-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 0.25rem 1.7rem 0.25rem 0.7rem;
+  border: 1px solid var(--input-border);
+  border-radius: 999px;
+  background-color: transparent;
+  /* 自定义下拉箭头，避免原生样式突兀 */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239aa0b4' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.6rem center;
+  background-size: 11px;
+  color: var(--text-dim);
+  font-size: 0.8rem;
+  line-height: 1.3;
+  cursor: pointer;
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.strategy-select:hover:not(:disabled) {
+  color: var(--text);
+  background-color: var(--hover);
+}
+
+.strategy-select:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.strategy-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 下拉项配色随主题（深色下不刺眼） */
+.strategy-select option {
+  background: var(--input-bg);
+  color: var(--text);
+}
+
+/* ---- 工具步骤 ---- */
+.tool-steps {
+  align-self: flex-start;
+  max-width: 76%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-bottom: 0.4rem;
+}
+
+.tool-step {
+  align-self: flex-start;
+  max-width: 76%;
+  margin-bottom: 0.4rem;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--card-border);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  background: var(--hover);
+  font-size: 0.82rem;
+}
+
+.tool-step.error {
+  border-left-color: var(--danger);
+}
+
+.tool-step-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.tool-step-args {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.76rem;
+  color: var(--text-dim);
+  word-break: break-all;
+}
+
+.tool-step-result {
+  margin-top: 0.35rem;
+  padding-top: 0.35rem;
+  border-top: 1px dashed var(--card-border);
+  color: var(--text-dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.tool-step-result.pending {
+  font-style: italic;
+  opacity: 0.7;
+}
+
 </style>

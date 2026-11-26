@@ -26,6 +26,8 @@ export interface ChatSendPayload {
   thinking_mode?: 'off' | 'auto' | 'on'
   effort?: Effort
   web_search?: boolean
+  strategy?: string
+  enabled_tools?: string[]
 }
 
 // 流式事件回调
@@ -34,6 +36,13 @@ export interface ChatStreamHandlers {
   onDelta?: (content: string) => void
   onReasoning?: (content: string) => void
   onReasoningEnd?: () => void
+  onToolCall?: (call: { id: string; name: string; arguments: string }) => void
+  onToolResult?: (result: {
+    tool_call_id: string
+    name: string
+    content: string
+    is_error: boolean
+  }) => void
   onUsage?: (usage: Usage) => void
   onTitle?: (content: string) => void
   onError?: (message: string) => void
@@ -78,6 +87,12 @@ function handleSSEFrame(frame: string, handlers: ChatStreamHandlers): void {
       break
     case 'error':
       handlers.onError?.(data.message)
+      break
+    case 'tool_call':
+      handlers.onToolCall?.(data)
+      break
+    case 'tool_result':
+      handlers.onToolResult?.(data)
       break
     // done 无需处理，流结束即完成
   }
