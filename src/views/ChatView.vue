@@ -68,6 +68,7 @@ type DisplayBlock =
   | { kind: 'reasoning'; idx: number; key: string; text: string; streaming?: boolean }
   | { kind: 'text'; idx: number; key: string; text: string }
   | { kind: 'toolGroup'; idx: number; key: string; tools: ToolSeg[] }
+  | { kind: 'step'; idx: number; key: string; index: number }
 
 function displayBlocks(segments?: MessageSegment[]): DisplayBlock[] {
   const out: DisplayBlock[] = []
@@ -80,10 +81,22 @@ function displayBlocks(segments?: MessageSegment[]): DisplayBlock[] {
         out.push(group)
       }
       group.tools.push({ ...seg, idx: i })
+    } else if (seg.kind === 'step') {
+      group = null // 步边界：断开工具聚合，不跨步
+      if (seg.index >= 2) {
+        // 从第 2 步起才显示分隔，单步问答保持清爽
+        out.push({ kind: 'step', idx: i, key: `s${i}`, index: seg.index })
+      }
     } else {
       group = null
       if (seg.kind === 'reasoning')
-        out.push({ kind: 'reasoning', idx: i, key: `r${i}`, text: seg.text, streaming: seg.streaming })
+        out.push({
+          kind: 'reasoning',
+          idx: i,
+          key: `r${i}`,
+          text: seg.text,
+          streaming: seg.streaming,
+        })
       else out.push({ kind: 'text', idx: i, key: `t${i}`, text: seg.text })
     }
   })
@@ -522,9 +535,13 @@ watch(draft, () => {
           <!-- assistant：按段落到达顺序渲染（推理 / 工具 / 文本 交错） -->
           <template v-if="m.role === 'assistant'">
             <template v-for="blk in displayBlocks(m.segments)" :key="blk.key">
+              <!-- ReAct 步骤分隔（多步轨迹，从第 2 步起显示） -->
+              <div v-if="blk.kind === 'step'" class="step-divider">
+                <span class="step-badge">步骤 {{ blk.index }}</span>
+              </div>
               <!-- 推理段 -->
               <div
-                v-if="blk.kind === 'reasoning'"
+                v-else-if="blk.kind === 'reasoning'"
                 class="reasoning"
                 :class="{ open: isSegOpen(m.id, blk.idx, blk.streaming) }"
               >
@@ -780,10 +797,7 @@ watch(draft, () => {
               联网搜索
             </button>
             <!-- 工具勾选 -->
-            <div
-              v-if="selectedModel?.supports_tools && availableTools.length"
-              class="tool-picker"
-            >
+            <div v-if="selectedModel?.supports_tools && availableTools.length" class="tool-picker">
               <button
                 type="button"
                 class="think-toggle"
@@ -1069,6 +1083,30 @@ watch(draft, () => {
 
 .typing {
   opacity: 0.6;
+}
+
+/* ReAct 步骤分隔 */
+.step-divider {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.2rem 0;
+  color: var(--text-dim);
+  font-size: 0.75rem;
+}
+.step-divider::before,
+.step-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border, rgba(0, 0, 0, 0.08));
+}
+.step-badge {
+  padding: 0.05rem 0.5rem;
+  border-radius: 999px;
+  background: var(--hover);
+  white-space: nowrap;
 }
 /* ---- 右侧用户消息导航 ---- */
 .msg-nav {
@@ -1866,5 +1904,4 @@ watch(draft, () => {
 .tool-console.error {
   color: #ff9a9a;
 }
-
 </style>

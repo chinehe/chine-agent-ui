@@ -84,8 +84,16 @@ export interface Message {
 // assistant 消息的有序段落（按到达顺序渲染）
 export type MessageSegment =
   | { kind: 'reasoning'; text: string; streaming?: boolean }
-  | { kind: 'tool'; id: string; name: string; arguments: string; result?: string; isError?: boolean }
+  | {
+      kind: 'tool'
+      id: string
+      name: string
+      arguments: string
+      result?: string
+      isError?: boolean
+    }
   | { kind: 'text'; text: string }
+  | { kind: 'step'; index: number }
 
 // Agent 工具信息（GET /agent/tools）
 export interface ToolInfo {

@@ -8,14 +8,7 @@ import {
 import { listMessages, sendMessageStream } from '@/api/message'
 import { listModels } from '@/api/models'
 import { listStrategies, listTools } from '@/api/agent'
-import type {
-  Conversation,
-  Effort,
-  LLMModel,
-  Message,
-  StrategyInfo,
-  ToolInfo,
-} from '@/api/types'
+import type { Conversation, Effort, LLMModel, Message, StrategyInfo, ToolInfo } from '@/api/types'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
@@ -229,6 +222,9 @@ export const useChatStore = defineStore('chat', () => {
               seg.result = res.content
               seg.isError = res.is_error
             }
+          },
+          onStep: (index) => {
+            assistant.segments!.push({ kind: 'step', index })
           },
           onUsage: (usage) => {
             assistant.prompt_tokens = usage.prompt_tokens

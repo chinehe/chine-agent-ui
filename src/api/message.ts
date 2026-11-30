@@ -43,6 +43,7 @@ export interface ChatStreamHandlers {
     content: string
     is_error: boolean
   }) => void
+  onStep?: (index: number) => void
   onUsage?: (usage: Usage) => void
   onTitle?: (content: string) => void
   onError?: (message: string) => void
@@ -94,6 +95,10 @@ function handleSSEFrame(frame: string, handlers: ChatStreamHandlers): void {
     case 'tool_result':
       handlers.onToolResult?.(data)
       break
+    case 'step_start':
+      handlers.onStep?.(Number(data.label))
+      break
+    // step_end 暂不处理：用 step_start 作分隔即可；step_end 留给将来携带每步小结(耗时/token)
     // done 无需处理，流结束即完成
   }
 }
