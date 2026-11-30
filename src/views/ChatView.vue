@@ -832,7 +832,7 @@ watch(draft, () => {
               class="strategy-select"
               :disabled="streaming"
             >
-              <!-- <option :value="null">默认策略</option> -->
+              <option :value="null">默认策略</option>
               <option v-for="s in availableStrategies" :key="s.name" :value="s.name">
                 {{ s.name }}
               </option>
